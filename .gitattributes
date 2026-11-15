@@ -1,0 +1,5 @@
+# Auto-detect text files and normalize line endings on checkout/checkin
+* text=auto
+
+# Cryptographically verified test fixtures must strictly preserve LF
+crates/mutsukitube-plugin-updater/tests/fixtures/* text eol=lf
