@@ -57,15 +57,15 @@ pub fn get_filtered_and_sorted(
 
     match sort {
         "z-a" => {
-            list.sort_by(|a, b| b.title.to_lowercase().cmp(&a.title.to_lowercase()));
+            list.sort_by_key(|a| std::cmp::Reverse(a.title.to_lowercase()));
         }
         "with-avatar" => {
             list.retain(|c| c.avatar_url.as_ref().map(|u| !u.is_empty()).unwrap_or(false));
-            list.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+            list.sort_by_key(|a| a.title.to_lowercase());
         }
         _ => {
             // "a-z" default
-            list.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+            list.sort_by_key(|a| a.title.to_lowercase());
         }
     }
 
@@ -106,7 +106,7 @@ pub fn refresh_subscriptions_view(
     let total_pages = if total_count == 0 {
         1
     } else {
-        (total_count + CHANNELS_PER_PAGE - 1) / CHANNELS_PER_PAGE
+        total_count.div_ceil(CHANNELS_PER_PAGE)
     };
     let page = current_page.clamp(1, total_pages);
 

@@ -412,8 +412,8 @@ UCsBjURrPoezykLs9EqgamOA,http://www.youtube.com/channel/UCsBjURrPoezykLs9EqgamOA
     fn verify_subscriptions_pagination_calculations() {
         use crate::handlers::subscriptions::CHANNELS_PER_PAGE;
 
-        let total_count = 50;
-        let total_pages = (total_count + CHANNELS_PER_PAGE - 1) / CHANNELS_PER_PAGE;
+        let total_count: usize = 50;
+        let total_pages = total_count.div_ceil(CHANNELS_PER_PAGE);
         assert_eq!(total_pages, 3); // 24 + 24 + 2 = 50
 
         // Page 1

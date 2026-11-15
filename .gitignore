@@ -20,6 +20,8 @@ Desktop.ini
 .env
 .env.*
 !.env.example
+cookies.txt
+*.log
 
 # Native libmpv binary
 /vendor/libmpv/windows-x64/*.dll

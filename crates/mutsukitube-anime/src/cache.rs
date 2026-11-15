@@ -84,6 +84,10 @@ where
     pub fn len(&self) -> usize {
         self.entries.len()
     }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
 }
 
 #[cfg(test)]
@@ -94,8 +98,10 @@ mod tests {
     fn insert_and_get() {
         let mut cache = BoundedCache::new(2, Duration::from_secs(10));
         let now = Instant::now();
+        assert!(cache.is_empty());
         cache.insert("a", 1, now);
         assert_eq!(cache.get(&"a", now), Some(1));
+        assert!(!cache.is_empty());
     }
 
     #[test]
