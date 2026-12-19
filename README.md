@@ -72,10 +72,13 @@ The goal is to build a capable YouTube desktop application without depending on 
 | Responsive video surface | ✅ Implemented |
 | End-of-video detection | ✅ Implemented |
 | Video replay | ✅ Implemented |
-| Seek slider | ⚠️ Known issue |
+| Seek slider | ✅ Resolved (ISSUE-13) |
+| In-app Picture-in-Picture (PiP) | ✅ Implemented |
+| Trending & Subscriptions (Takeout CSV) | ✅ Implemented |
+| Anime catalog & plugin updater | ✅ Implemented |
 | Minimize / restore optimization | 🚧 In progress |
 | Keyboard shortcuts | 📋 Planned |
-| Modern UI redesign | 📋 Planned |
+| Modern UI redesign (Cupertino) | ✅ Implemented |
 | Cross-platform embedded playback | 📋 Planned |
 
 ## 🖥️ Preview
@@ -84,11 +87,15 @@ Application screenshots and demonstrations will be added as development progress
 
 Current interface pages include:
 
+- **Home** — Personalized feed with topic chips, Continue Watching, Favorites, and Subscriptions shelves.
+- **Trending** — Regional (ID/US) and category-filtered trending feeds.
+- **Subscriptions** — Imported Google Takeout channels with avatars, pagination, search/filter, and channel uploads.
 - **Search** — Find YouTube videos.
-- **Watch** — Play videos using embedded libmpv.
+- **Anime** — Browse, search, and stream anime episodes via Go provider plugins.
+- **Watch** — Play videos using embedded libmpv with in-app PiP support.
 - **History** — Revisit previously watched videos.
 - **Library** — Manage favorites and playlists.
-- **Settings** — Configure the video search provider.
+- **Settings** — Configure the video search provider and import Google Takeout subscriptions CSV.
 
 ## 🏗️ Architecture
 
