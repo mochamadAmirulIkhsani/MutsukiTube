@@ -214,6 +214,30 @@ fn activate_route(ui: &AppWindow, context: &AppContext, route: &NavRoute) {
                 ui.invoke_load_subscriptions();
             }
         },
+        NavRoute::YouTubeSearch { query } => {
+            if !query.is_empty() {
+                let needs_reload = context
+                    .state
+                    .lock()
+                    .map(|state| state.current_query != *query || state.search_results.is_empty())
+                    .unwrap_or(false);
+                if needs_reload {
+                    ui.invoke_search(query.clone().into());
+                }
+            }
+        }
+        NavRoute::AnimeDetails { key } => {
+            if !key.is_empty() {
+                let needs_reload = context
+                    .state
+                    .lock()
+                    .map(|state| state.anime_selected_key != *key)
+                    .unwrap_or(false);
+                if needs_reload {
+                    ui.invoke_anime_select(key.clone().into());
+                }
+            }
+        }
         NavRoute::YouTubeHistory => {
             ui.invoke_show_history();
         }

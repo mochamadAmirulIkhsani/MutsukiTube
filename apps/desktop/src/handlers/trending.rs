@@ -150,12 +150,23 @@ fn register_nav(ui: &AppWindow, context: &AppContext) {
     });
 }
 
+pub(crate) fn update_top_trending_category(state: &mut crate::state::AppState, category: &str) {
+    if let Some(entry) = state.nav_stack.last_mut()
+        && let navigation::NavRoute::YouTubeTrending { category: current } = &mut entry.route
+    {
+        *current = category.to_string();
+    }
+}
+
 fn register_category(ui: &AppWindow, context: &AppContext) {
     let weak = ui.as_weak();
     let context = context.clone();
 
     ui.on_load_trending_category(move |category| {
         let category = category.to_string();
+        if let Ok(mut state) = context.state.lock() {
+            update_top_trending_category(&mut state, &category);
+        }
         let country = weak
             .upgrade()
             .map(|ui| ui.get_trending_selected_country().to_string())

@@ -91,6 +91,16 @@ impl EmbeddedPlayerController {
         self.playback_state
     }
 
+    pub fn is_recovering(&self) -> bool {
+        self.recovery_attempts > 0 && self.playback_state == PlaybackState::Loading
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_recovery_state_for_test(&mut self, attempts: u32, state: PlaybackState) {
+        self.recovery_attempts = attempts;
+        self.playback_state = state;
+    }
+
     #[allow(dead_code)]
     pub fn current_source(&self) -> Option<&str> {
         self.current_source.as_deref()

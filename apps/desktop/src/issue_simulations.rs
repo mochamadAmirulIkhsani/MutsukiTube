@@ -599,4 +599,92 @@ UCsBjURrPoezykLs9EqgamOA,http://www.youtube.com/channel/UCsBjURrPoezykLs9EqgamOA
             .find(|v| v.id == "dQw4w9WgXcQ");
         assert!(found.is_some());
     }
+
+    #[test]
+    fn verify_trending_category_updates_nav_stack_top() {
+        let mut state = AppState {
+            nav_stack: vec![
+                NavEntry::new(NavRoute::YouTubeHome),
+                NavEntry::new(NavRoute::YouTubeTrending {
+                    category: "Now".into(),
+                }),
+            ],
+            ..AppState::default()
+        };
+
+        crate::handlers::trending::update_top_trending_category(&mut state, "Music");
+
+        assert_eq!(
+            state.nav_stack.last().unwrap().route,
+            NavRoute::YouTubeTrending {
+                category: "Music".into()
+            }
+        );
+
+        // Should not mutate non-trending routes.
+        state
+            .nav_stack
+            .push(NavEntry::new(NavRoute::YouTubeHistory));
+        crate::handlers::trending::update_top_trending_category(&mut state, "Gaming");
+        assert_eq!(
+            state.nav_stack.last().unwrap().route,
+            NavRoute::YouTubeHistory
+        );
+    }
+
+    #[test]
+    fn verify_seek_watchdog_preserves_active_drag_and_commits_idle_keyboard_seek() {
+        use crate::{SeekWatchdogAction, step_seek_watchdog};
+
+        let mut last = f32::NAN;
+        let mut ticks = 0u32;
+
+        // Active dragging keeps moving > 0.05s, so watchdog stays Hold past 8 ticks.
+        for step in 0..15 {
+            let action = step_seek_watchdog(10.0 + step as f32, &mut last, &mut ticks, true, 5.0);
+            assert_eq!(action, SeekWatchdogAction::Hold);
+            assert_eq!(ticks, 0);
+        }
+
+        // First tick at 25.0 records the moved position (ticks = 0); 8 idle ticks hold;
+        // the 10th tick (> 8 idle ticks) commits the seek.
+        let mut committed = None;
+        for _ in 0..10 {
+            let action = step_seek_watchdog(25.0, &mut last, &mut ticks, true, 5.0);
+            if let SeekWatchdogAction::Commit(target) = action {
+                committed = Some(target);
+            }
+        }
+        assert_eq!(committed, Some(25.0));
+        assert!(last.is_nan());
+        assert_eq!(ticks, 0);
+
+        // Idle within 0.5s of current position snaps back instead of seeking.
+        let mut snapped = None;
+        for _ in 0..10 {
+            let action = step_seek_watchdog(5.2, &mut last, &mut ticks, true, 5.0);
+            if let SeekWatchdogAction::SnapBack(pos) = action {
+                snapped = Some(pos);
+            }
+        }
+        assert_eq!(snapped, Some(5.0));
+    }
+
+    #[test]
+    fn verify_controller_is_recovering_flag() {
+        let mut controller = EmbeddedPlayerController::new();
+        assert!(!controller.is_recovering());
+
+        controller.set_recovery_state_for_test(0, PlaybackState::Loading);
+        assert!(!controller.is_recovering());
+
+        controller.set_recovery_state_for_test(1, PlaybackState::Loading);
+        assert!(controller.is_recovering());
+
+        controller.set_recovery_state_for_test(1, PlaybackState::Playing);
+        assert!(!controller.is_recovering());
+
+        controller.set_recovery_state_for_test(1, PlaybackState::Error);
+        assert!(!controller.is_recovering());
+    }
 }

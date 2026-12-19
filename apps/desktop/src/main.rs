@@ -549,6 +549,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let init_failed = Cell::new(false);
         let last_playback_state = RefCell::new(String::new());
         let seeking_ticks = Cell::new(0u32);
+        let last_seek_pos = Cell::new(f32::NAN);
         let state_for_timer = state.clone();
         let progress_handle = tokio_handle.clone();
 
@@ -580,6 +581,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 let mut session = session_for_timer.borrow_mut();
 
                 session.controller.poll_events();
+
+                let pip_effective = pip_active
+                    || (!is_watch && !ui.get_pip_dismissed() && session.controller.is_recovering());
 
                 let playback_state = session.controller.playback_state().as_str().to_string();
 
@@ -657,22 +661,39 @@ fn main() -> Result<(), slint::PlatformError> {
                         ui.set_playback_duration(0.0);
                     }
 
-                    // Never yank the thumb while the user is dragging the slider (auto-clears after 1.6s).
+                    // Never yank the thumb while the user is actively dragging the slider.
                     if transition_pending {
                         ui.set_timeline_seek_active(false);
                         seeking_ticks.set(0);
+                        last_seek_pos.set(f32::NAN);
                         ui.set_playback_position(0.0);
                     } else if ui.get_timeline_seek_active() {
-                        let ticks = seeking_ticks.get() + 1;
-                        if ticks > 8 {
-                            ui.set_timeline_seek_active(false);
-                            seeking_ticks.set(0);
-                            ui.set_playback_position(position as f32);
-                        } else {
-                            seeking_ticks.set(ticks);
+                        let cur_pos = ui.get_playback_position();
+                        let mut last = last_seek_pos.get();
+                        let mut ticks = seeking_ticks.get();
+                        let action = step_seek_watchdog(
+                            cur_pos,
+                            &mut last,
+                            &mut ticks,
+                            timeline.has_duration,
+                            position,
+                        );
+                        last_seek_pos.set(last);
+                        seeking_ticks.set(ticks);
+                        match action {
+                            SeekWatchdogAction::Hold => {}
+                            SeekWatchdogAction::Commit(target) => {
+                                ui.set_timeline_seek_active(false);
+                                ui.invoke_seek_playback(target);
+                            }
+                            SeekWatchdogAction::SnapBack(pos) => {
+                                ui.set_timeline_seek_active(false);
+                                ui.set_playback_position(pos);
+                            }
                         }
                     } else {
                         seeking_ticks.set(0);
+                        last_seek_pos.set(f32::NAN);
 
                         ui.set_playback_position(position as f32);
                     }
@@ -757,7 +778,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 // else can be attributed to it. `anime_pending_playing` is left
                 // alone: a just-requested episode may still be resolving its
                 // stream and will consume it when the media actually loads.
-                if ready && !is_watch && !pip_active {
+                if ready && !is_watch && !pip_effective {
                     let outgoing_timeline = session.controller.timeline();
 
                     flush_anime_progress(
@@ -773,7 +794,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
                 session.controller.on_navigation(is_watch);
 
-                if !is_watch && !pip_active {
+                if !is_watch && !pip_effective {
                     if session.controller.playback_state()
                         == crate::player_controller::PlaybackState::Loading
                     {
@@ -962,6 +983,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     ui.set_playback_duration(0.0);
                     ui.set_timeline_seek_active(false);
                     seeking_ticks.set(0);
+                    last_seek_pos.set(f32::NAN);
                     ui.set_player_paused(true);
 
                     match session.controller.load_media(&source, &headers) {
@@ -1007,6 +1029,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     ui.set_playback_duration(0.0);
                     ui.set_timeline_seek_active(false);
                     seeking_ticks.set(0);
+                    last_seek_pos.set(f32::NAN);
                     ui.set_player_paused(true);
 
                     let url = format!("https://www.youtube.com/watch?v={video_id}");
@@ -1093,4 +1116,41 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     result
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum SeekWatchdogAction {
+    Hold,
+    Commit(f32),
+    SnapBack(f32),
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) fn step_seek_watchdog(
+    cur_pos: f32,
+    last_seek_pos: &mut f32,
+    seeking_ticks: &mut u32,
+    has_duration: bool,
+    player_position: f64,
+) -> SeekWatchdogAction {
+    if !last_seek_pos.is_finite() || (cur_pos - *last_seek_pos).abs() > 0.05 {
+        *last_seek_pos = cur_pos;
+        *seeking_ticks = 0;
+        return SeekWatchdogAction::Hold;
+    }
+
+    let ticks = *seeking_ticks + 1;
+    if ticks > 8 {
+        *seeking_ticks = 0;
+        *last_seek_pos = f32::NAN;
+        if has_duration && (cur_pos as f64 - player_position).abs() > 0.5 {
+            SeekWatchdogAction::Commit(cur_pos)
+        } else {
+            SeekWatchdogAction::SnapBack(player_position as f32)
+        }
+    } else {
+        *seeking_ticks = ticks;
+        SeekWatchdogAction::Hold
+    }
 }

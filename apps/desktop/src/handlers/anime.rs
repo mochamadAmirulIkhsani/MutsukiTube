@@ -487,6 +487,20 @@ fn register_select(ui: &AppWindow, context: &AppContext) {
             return;
         };
 
+        let provider_id = anime.provider_id.clone();
+
+        // Update selected key before push_navigation so activate_route sees it
+        // and does not recursively re-invoke on_anime_select.
+        if let Ok(mut state) = context.state.lock() {
+            state.anime_view = "details".to_string();
+            state.anime_selected_key = key.clone();
+            state.selected_anime = Some(anime.clone());
+            state.selected_episode = None;
+            state.anime_episodes.clear();
+            state.anime_qualities = vec!["Auto".to_string()];
+            state.anime_selected_episode_number = -1;
+        }
+
         if let Some(ui) = weak.upgrade() {
             ui.set_anime_selected_key(key.clone().into());
             ui.set_anime_view("details".into());
@@ -517,18 +531,6 @@ fn register_select(ui: &AppWindow, context: &AppContext) {
                 &context,
                 navigation::NavEntry::new(navigation::NavRoute::AnimeDetails { key: key.clone() }),
             );
-        }
-
-        let provider_id = anime.provider_id.clone();
-
-        if let Ok(mut state) = context.state.lock() {
-            state.anime_view = "details".to_string();
-            state.anime_selected_key = key.clone();
-            state.selected_anime = Some(anime.clone());
-            state.selected_episode = None;
-            state.anime_episodes.clear();
-            state.anime_qualities = vec!["Auto".to_string()];
-            state.anime_selected_episode_number = -1;
         }
 
         let weak = weak.clone();
