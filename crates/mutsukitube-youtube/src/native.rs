@@ -90,7 +90,9 @@ impl NativeYoutubeProvider {
         query: &str,
         continuation: Option<&str>,
     ) -> Result<SearchPage, ProviderError> {
-        if query.trim().is_empty() {
+        let continuation = continuation.map(str::trim).filter(|t| !t.is_empty());
+
+        if continuation.is_none() && query.trim().is_empty() {
             return Ok(SearchPage {
                 videos: Vec::new(),
                 next_page_token: None,

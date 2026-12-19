@@ -20,7 +20,7 @@ pub fn is_favorite(video_id: &str) -> Result<bool> {
 
 pub fn toggle_favorite(video: &Video) -> Result<bool> {
     let mut conn = open_connection()?;
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
     let exists: Option<i64> = tx
         .query_row(
@@ -114,6 +114,7 @@ pub fn get_playlist_names() -> Result<Vec<String>> {
 }
 
 pub fn add_to_playlist(name: &str, video: &Video) -> Result<()> {
+    let name = name.trim();
     let conn = open_connection()?;
 
     conn.execute(
@@ -144,6 +145,7 @@ pub fn add_to_playlist(name: &str, video: &Video) -> Result<()> {
 }
 
 pub fn get_playlist_videos(name: &str) -> Result<Vec<Video>> {
+    let name = name.trim();
     let conn = open_connection()?;
 
     let mut stmt = conn.prepare(

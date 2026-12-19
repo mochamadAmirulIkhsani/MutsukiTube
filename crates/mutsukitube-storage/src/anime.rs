@@ -117,10 +117,10 @@ pub fn save_anime_progress(
     position_secs: u64,
     duration_secs: u64,
 ) -> Result<()> {
-    let conn = open_connection()?;
+    let mut conn = open_connection()?;
     ensure_anime_tables(&conn)?;
     save_anime_progress_with_conn(
-        &conn,
+        &mut conn,
         entry,
         episode_number,
         episode_title,
@@ -153,9 +153,9 @@ pub fn get_anime_progress_for(
 
 /// Toggle favorite state; returns the new state (true = favorited).
 pub fn toggle_anime_favorite(entry: &AnimeEntry) -> Result<bool> {
-    let conn = open_connection()?;
+    let mut conn = open_connection()?;
     ensure_anime_tables(&conn)?;
-    toggle_anime_favorite_with_conn(&conn, entry)
+    toggle_anime_favorite_with_conn(&mut conn, entry)
 }
 
 pub fn is_anime_favorite(provider_id: &str, anime_url: &str) -> Result<bool> {
@@ -180,7 +180,7 @@ pub fn is_completed(position_secs: u64, duration_secs: u64) -> bool {
 // ------------------------------------------------- connection-scoped helpers
 
 fn save_anime_progress_with_conn(
-    conn: &Connection,
+    conn: &mut Connection,
     entry: &AnimeEntry,
     episode_number: i32,
     episode_title: &str,
@@ -190,8 +190,9 @@ fn save_anime_progress_with_conn(
     let key = anime_key(&entry.provider_id, &entry.anime_url);
     let completed = is_completed(position_secs, duration_secs);
     let timestamp = now();
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
-    conn.execute(
+    tx.execute(
         "
         INSERT INTO anime_history (
             anime_key, provider_id, anime_url, title, thumbnail_url, last_watched_at
@@ -215,7 +216,7 @@ fn save_anime_progress_with_conn(
 
     let ep_key = episode_key(&key, episode_number);
 
-    conn.execute(
+    tx.execute(
         "
         INSERT INTO anime_progress (
             episode_key, anime_key, provider_id, anime_url, episode_number,
@@ -244,6 +245,7 @@ fn save_anime_progress_with_conn(
         ],
     )?;
 
+    tx.commit()?;
     Ok(())
 }
 
@@ -349,10 +351,11 @@ fn get_anime_history_with_conn(conn: &Connection, limit: usize) -> Result<Vec<An
     rows.collect()
 }
 
-fn toggle_anime_favorite_with_conn(conn: &Connection, entry: &AnimeEntry) -> Result<bool> {
+fn toggle_anime_favorite_with_conn(conn: &mut Connection, entry: &AnimeEntry) -> Result<bool> {
     let key = anime_key(&entry.provider_id, &entry.anime_url);
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
-    let existing: Option<i64> = conn
+    let existing: Option<i64> = tx
         .query_row(
             "SELECT 1 FROM anime_favorites WHERE anime_key = ?1",
             params![key],
@@ -360,14 +363,14 @@ fn toggle_anime_favorite_with_conn(conn: &Connection, entry: &AnimeEntry) -> Res
         )
         .optional()?;
 
-    if existing.is_some() {
-        conn.execute(
+    let added = if existing.is_some() {
+        tx.execute(
             "DELETE FROM anime_favorites WHERE anime_key = ?1",
             params![key],
         )?;
-        Ok(false)
+        false
     } else {
-        conn.execute(
+        tx.execute(
             "
             INSERT INTO anime_favorites (
                 anime_key, provider_id, anime_url, title, thumbnail_url, added_at
@@ -383,8 +386,11 @@ fn toggle_anime_favorite_with_conn(conn: &Connection, entry: &AnimeEntry) -> Res
                 now(),
             ],
         )?;
-        Ok(true)
-    }
+        true
+    };
+
+    tx.commit()?;
+    Ok(added)
 }
 
 fn is_anime_favorite_with_conn(
@@ -469,10 +475,10 @@ mod tests {
 
     #[test]
     fn progress_below_minimum_is_not_continue_watching() {
-        let conn = connection();
+        let mut conn = connection();
         let item = entry("https://fake.example/anime/a");
 
-        save_anime_progress_with_conn(&conn, &item, 1, "Pilot", 10, 1200).unwrap();
+        save_anime_progress_with_conn(&mut conn, &item, 1, "Pilot", 10, 1200).unwrap();
 
         assert!(
             get_continue_watching_with_conn(&conn, 10)
@@ -483,10 +489,10 @@ mod tests {
 
     #[test]
     fn in_progress_episode_appears_in_continue_watching() {
-        let conn = connection();
+        let mut conn = connection();
         let item = entry("https://fake.example/anime/b");
 
-        save_anime_progress_with_conn(&conn, &item, 3, "Episode Three", 300, 1200).unwrap();
+        save_anime_progress_with_conn(&mut conn, &item, 3, "Episode Three", 300, 1200).unwrap();
 
         let records = get_continue_watching_with_conn(&conn, 10).unwrap();
 
@@ -499,10 +505,10 @@ mod tests {
 
     #[test]
     fn completed_episode_leaves_continue_watching_but_stays_in_history() {
-        let conn = connection();
+        let mut conn = connection();
         let item = entry("https://fake.example/anime/c");
 
-        save_anime_progress_with_conn(&conn, &item, 1, "Pilot", 1150, 1200).unwrap();
+        save_anime_progress_with_conn(&mut conn, &item, 1, "Pilot", 1150, 1200).unwrap();
 
         assert!(
             get_continue_watching_with_conn(&conn, 10)
@@ -522,11 +528,11 @@ mod tests {
 
     #[test]
     fn progress_upsert_does_not_duplicate_rows() {
-        let conn = connection();
+        let mut conn = connection();
         let item = entry("https://fake.example/anime/d");
 
-        save_anime_progress_with_conn(&conn, &item, 2, "Two", 100, 1200).unwrap();
-        save_anime_progress_with_conn(&conn, &item, 2, "Two", 500, 1200).unwrap();
+        save_anime_progress_with_conn(&mut conn, &item, 2, "Two", 100, 1200).unwrap();
+        save_anime_progress_with_conn(&mut conn, &item, 2, "Two", 500, 1200).unwrap();
 
         let records = get_continue_watching_with_conn(&conn, 10).unwrap();
         assert_eq!(records.len(), 1);
@@ -538,11 +544,11 @@ mod tests {
 
     #[test]
     fn progress_is_scoped_per_episode() {
-        let conn = connection();
+        let mut conn = connection();
         let item = entry("https://fake.example/anime/e");
 
-        save_anime_progress_with_conn(&conn, &item, 1, "One", 100, 1200).unwrap();
-        save_anime_progress_with_conn(&conn, &item, 2, "Two", 200, 1200).unwrap();
+        save_anime_progress_with_conn(&mut conn, &item, 1, "One", 100, 1200).unwrap();
+        save_anime_progress_with_conn(&mut conn, &item, 2, "Two", 200, 1200).unwrap();
 
         let records = get_continue_watching_with_conn(&conn, 10).unwrap();
         assert_eq!(records.len(), 2);
@@ -550,19 +556,19 @@ mod tests {
 
     #[test]
     fn favorite_toggle_round_trips() {
-        let conn = connection();
+        let mut conn = connection();
         let item = entry("https://fake.example/anime/f");
 
         assert!(!is_anime_favorite_with_conn(&conn, &item.provider_id, &item.anime_url).unwrap());
 
-        assert!(toggle_anime_favorite_with_conn(&conn, &item).unwrap());
+        assert!(toggle_anime_favorite_with_conn(&mut conn, &item).unwrap());
         assert!(is_anime_favorite_with_conn(&conn, &item.provider_id, &item.anime_url).unwrap());
 
         let favorites = get_anime_favorites_with_conn(&conn, 10).unwrap();
         assert_eq!(favorites.len(), 1);
         assert_eq!(favorites[0].anime_url, item.anime_url);
 
-        assert!(!toggle_anime_favorite_with_conn(&conn, &item).unwrap());
+        assert!(!toggle_anime_favorite_with_conn(&mut conn, &item).unwrap());
         assert!(get_anime_favorites_with_conn(&conn, 10).unwrap().is_empty());
     }
 }

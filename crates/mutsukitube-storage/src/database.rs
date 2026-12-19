@@ -1,6 +1,11 @@
-use std::{fs, path::PathBuf, time::Duration};
+use std::{collections::HashSet, fs, path::PathBuf, sync::Mutex, sync::OnceLock, time::Duration};
 
 use rusqlite::{Connection, Result};
+
+fn initialized_paths() -> &'static Mutex<HashSet<PathBuf>> {
+    static INIT: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    INIT.get_or_init(|| Mutex::new(HashSet::new()))
+}
 
 pub fn database_path() -> std::io::Result<PathBuf> {
     let mut path = dirs::data_local_dir().ok_or_else(|| {
@@ -19,18 +24,7 @@ pub fn database_path() -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
-pub fn open_connection() -> Result<Connection> {
-    let path = database_path()
-        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-
-    let connection = Connection::open(path)?;
-
-    connection.pragma_update(None, "foreign_keys", "ON")?;
-    connection.pragma_update(None, "journal_mode", "WAL")?;
-    connection.pragma_update(None, "synchronous", "NORMAL")?;
-
-    connection.busy_timeout(Duration::from_secs(5))?;
-
+pub(crate) fn init_schema(connection: &Connection) -> Result<()> {
     connection.execute_batch(
         "
         CREATE TABLE IF NOT EXISTS watch_history (
@@ -100,8 +94,42 @@ pub fn open_connection() -> Result<Connection> {
         ",
     )?;
 
-    // Safe migration: add avatar_url column if database already existed
-    let _ = connection.execute("ALTER TABLE subscriptions ADD COLUMN avatar_url TEXT", []);
+    // Check column existence explicitly so real SQLITE_BUSY/IO errors propagate.
+    let mut stmt = connection.prepare("PRAGMA table_info(subscriptions)")?;
+    let has_avatar_url = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .any(|name| matches!(name.as_deref(), Ok("avatar_url")));
+
+    if !has_avatar_url {
+        connection.execute("ALTER TABLE subscriptions ADD COLUMN avatar_url TEXT", [])?;
+    }
+
+    Ok(())
+}
+
+pub fn open_connection() -> Result<Connection> {
+    let path = database_path()
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+
+    let connection = Connection::open(&path)?;
+
+    // Set busy_timeout before any pragma that may acquire a database lock.
+    connection.busy_timeout(Duration::from_secs(5))?;
+    connection.pragma_update(None, "foreign_keys", "ON")?;
+    connection.pragma_update(None, "synchronous", "NORMAL")?;
+
+    let needs_init = initialized_paths()
+        .lock()
+        .map(|paths| !paths.contains(&path))
+        .unwrap_or(true);
+
+    if needs_init {
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        init_schema(&connection)?;
+        if let Ok(mut paths) = initialized_paths().lock() {
+            paths.insert(path);
+        }
+    }
 
     Ok(connection)
 }
