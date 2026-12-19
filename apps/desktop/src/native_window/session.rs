@@ -29,10 +29,14 @@ impl NativeVideoSession {
     }
 
     pub fn request_video(&mut self, video_id: String) {
+        self.pending_anime_source = None;
+        self.pending_anime_headers.clear();
+        self.pending_anime_resume = None;
         self.pending_video_id = Some(video_id);
     }
 
     pub fn request_anime_playback(&mut self, source: String, headers: Vec<(String, String)>) {
+        self.pending_video_id = None;
         self.pending_anime_source = Some(source);
         self.pending_anime_headers = headers;
         self.pending_anime_resume = None;
@@ -40,6 +44,9 @@ impl NativeVideoSession {
 
     pub fn shutdown(&mut self) {
         self.pending_video_id = None;
+        self.pending_anime_source = None;
+        self.pending_anime_headers.clear();
+        self.pending_anime_resume = None;
 
         self.controller.shutdown();
         self.surface.take();

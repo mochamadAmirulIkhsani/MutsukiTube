@@ -541,4 +541,62 @@ UCsBjURrPoezykLs9EqgamOA,http://www.youtube.com/channel/UCsBjURrPoezykLs9EqgamOA
         assert_eq!(controller.playback_state(), PlaybackState::Error);
         assert!(recovery);
     }
+
+    #[test]
+    fn verify_pending_media_slots_mutually_clear() {
+        let mut session = crate::native_window::session::NativeVideoSession::new();
+        session.request_anime_playback(
+            "https://example.com/ep1.mp4".into(),
+            vec![("Referer".into(), "https://example.com/".into())],
+        );
+        session.pending_anime_resume = Some(42.0);
+        assert!(session.pending_anime_source.is_some());
+        assert!(session.pending_video_id.is_none());
+
+        // Switching to YouTube clears pending anime source, headers, and resume.
+        session.request_video("dQw4w9WgXcQ".into());
+        assert_eq!(session.pending_video_id.as_deref(), Some("dQw4w9WgXcQ"));
+        assert!(session.pending_anime_source.is_none());
+        assert!(session.pending_anime_headers.is_empty());
+        assert!(session.pending_anime_resume.is_none());
+
+        // Switching back to anime clears pending YouTube id.
+        session.request_anime_playback("https://example.com/ep2.mp4".into(), vec![]);
+        assert!(session.pending_video_id.is_none());
+        assert_eq!(
+            session.pending_anime_source.as_deref(),
+            Some("https://example.com/ep2.mp4")
+        );
+
+        // Shutdown clears all pending slots.
+        session.shutdown();
+        assert!(session.pending_video_id.is_none());
+        assert!(session.pending_anime_source.is_none());
+        assert!(session.pending_anime_headers.is_empty());
+        assert!(session.pending_anime_resume.is_none());
+    }
+
+    #[test]
+    fn verify_current_video_survives_search_clear() {
+        let mut state = AppState::default();
+        let video = Video {
+            id: "dQw4w9WgXcQ".into(),
+            title: "Playing Video".into(),
+            channel: "Channel".into(),
+            thumbnail: "https://example.com/thumb.jpg".into(),
+            duration: Some(213),
+        };
+        state.search_results.push(video.clone());
+        state.current_video = Some(video.clone());
+
+        // User starts a new search while video plays in PiP.
+        state.search_results.clear();
+
+        let found = state
+            .current_video
+            .iter()
+            .chain(state.search_results.iter())
+            .find(|v| v.id == "dQw4w9WgXcQ");
+        assert!(found.is_some());
+    }
 }

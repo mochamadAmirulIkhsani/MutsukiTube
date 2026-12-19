@@ -9,6 +9,8 @@
 //! here — only stable identities: video id, anime key, search query, playlist
 //! name.
 
+use slint::ComponentHandle;
+
 use crate::{AppWindow, app_context::AppContext, state::AppState};
 
 /// A navigable destination. Each variant carries just enough stable context to
@@ -188,7 +190,7 @@ fn set_page(ui: &AppWindow, route: &NavRoute) {
 
 /// Re-activate a destination route after navigating back to it. Loads durable
 /// data (history / library) when the screen has no cached content yet.
-fn activate_route(ui: &AppWindow, route: &NavRoute) {
+fn activate_route(ui: &AppWindow, context: &AppContext, route: &NavRoute) {
     match route {
         NavRoute::YouTubeHome => {
             ui.invoke_load_home();
@@ -201,7 +203,12 @@ fn activate_route(ui: &AppWindow, route: &NavRoute) {
             channel_title,
         } => match (channel_id, channel_title) {
             (Some(id), Some(title)) => {
-                ui.invoke_select_subscription_channel(id.clone().into(), title.clone().into());
+                crate::handlers::subscriptions::select_channel(
+                    ui.as_weak(),
+                    context.clone(),
+                    id.clone(),
+                    title.clone(),
+                );
             }
             _ => {
                 ui.invoke_load_subscriptions();
@@ -241,7 +248,7 @@ pub fn push_navigation(ui: &AppWindow, context: &AppContext, entry: NavEntry) {
         set_page(ui, &route);
         restore_destination(ui, &route);
     }
-    activate_route(ui, &route);
+    activate_route(ui, context, &route);
 }
 
 /// Go back exactly one screen: pop the current entry, show and restore the
@@ -264,7 +271,7 @@ pub fn navigate_back(ui: &AppWindow, context: &AppContext) -> bool {
 
     set_page(ui, &route);
     restore_destination(ui, &route);
-    activate_route(ui, &route);
+    activate_route(ui, context, &route);
 
     true
 }

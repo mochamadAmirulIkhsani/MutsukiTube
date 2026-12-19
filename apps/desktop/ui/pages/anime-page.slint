@@ -359,7 +359,7 @@ export component AnimePage inherits Rectangle {
                             Button {
                                 text: root.resume-label != "" ? root.resume-label : "▶ Play Episode";
                                 primary: true;
-                                enabled: root.selected-episode-number > 0;
+                                enabled: root.selected-episode-number >= 0;
                                 clicked => {
                                     if (root.resume-label != "") {
                                         root.resume();

@@ -19,7 +19,7 @@ export component LibraryPage inherits Rectangle {
     in property <[string]> playlists;
 
     in property <string> library-mode: "favorites";
-    in property <string> selected-playlist: "";
+    in-out property <string> selected-playlist: "";
     in property <string> status-text: "";
 
     in property <bool> loading: false;
@@ -99,7 +99,7 @@ export component LibraryPage inherits Rectangle {
 
             ComboBox {
                 model: root.playlists;
-                current-value: root.selected-playlist;
+                current-value <=> root.selected-playlist;
                 enabled: root.playlists.length > 0;
 
                 selected(name) => {

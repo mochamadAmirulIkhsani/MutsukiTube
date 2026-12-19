@@ -393,6 +393,17 @@ pub fn clear_selected_channel(weak: slint::Weak<AppWindow>, context: AppContext)
         state.subscriptions_selected_channel_id = None;
         state.subscriptions_selected_channel_title = None;
         state.subscriptions_channel_videos.clear();
+        if let Some(entry) = state.nav_stack.last_mut()
+            && matches!(
+                entry.route,
+                navigation::NavRoute::YouTubeSubscriptions {
+                    channel_id: Some(_),
+                    ..
+                }
+            )
+        {
+            state.nav_stack.pop();
+        }
         state.subscriptions_generation = state.subscriptions_generation.wrapping_add(1);
         state.subscriptions_generation
     };
@@ -460,7 +471,16 @@ fn register_load(ui: &AppWindow, context: &AppContext) {
     });
 
     ui.on_refresh_subscriptions(move || {
-        load_subscriptions(weak.clone(), context.clone());
+        let selected = context.state.lock().ok().and_then(|state| {
+            state
+                .subscriptions_selected_channel_id
+                .clone()
+                .zip(state.subscriptions_selected_channel_title.clone())
+        });
+        match selected {
+            Some((id, title)) => select_channel(weak.clone(), context.clone(), id, title),
+            None => load_subscriptions(weak.clone(), context.clone()),
+        }
     });
 }
 
@@ -535,13 +555,11 @@ fn register_channel_select(ui: &AppWindow, context: &AppContext) {
                     &ui,
                     &context,
                     navigation::NavEntry::new(navigation::NavRoute::YouTubeSubscriptions {
-                        channel_id: Some(id.clone()),
-                        channel_title: Some(title.clone()),
+                        channel_id: Some(id),
+                        channel_title: Some(title),
                     }),
                 );
             }
-
-            select_channel(weak.clone(), context.clone(), id, title);
         }
     });
 

@@ -88,6 +88,11 @@ fn register_open_video(
         ui.set_player_paused(true);
         ui.set_playback_state("loading".into());
 
+        if let Ok(mut app_state) = state.lock() {
+            app_state.current_video = Some(video.clone());
+            app_state.anime_play_generation = app_state.anime_play_generation.wrapping_add(1);
+        }
+
         // Remember where the video was opened from so Back returns here.
         navigation::push_navigation(
             &ui,
@@ -116,6 +121,7 @@ fn register_open_video(ui: &AppWindow, context: &AppContext) {
     let weak = ui.as_weak();
     let state = context.state.clone();
     let handle = context.handle.clone();
+    let context = context.clone();
 
     ui.on_open_video(move |video_id| {
         let video_id = video_id.to_string();
@@ -150,7 +156,18 @@ fn register_open_video(ui: &AppWindow, context: &AppContext) {
         ui.set_player_paused(true);
         ui.set_playback_state("loading".into());
 
-        ui.set_current_page("watch".into());
+        if let Ok(mut app_state) = state.lock() {
+            app_state.current_video = Some(video.clone());
+            app_state.anime_play_generation = app_state.anime_play_generation.wrapping_add(1);
+        }
+
+        crate::navigation::push_navigation(
+            &ui,
+            &context,
+            crate::navigation::NavEntry::new(crate::navigation::NavRoute::WatchPage {
+                video_id: video.id.clone(),
+            }),
+        );
 
         let playback_id = video.id.clone();
 

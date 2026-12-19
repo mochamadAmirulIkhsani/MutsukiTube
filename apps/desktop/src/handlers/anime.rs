@@ -543,11 +543,16 @@ fn register_select(ui: &AppWindow, context: &AppContext) {
             let episodes_result = manager.episodes(&provider_id, &anime.url).await;
 
             let _ = weak.upgrade_in_event_loop(move |ui| {
-                ui.set_anime_detail_loading_text("".into());
-
                 let Ok(mut app_state) = state.lock() else {
                     return;
                 };
+
+                let key = storage::anime_key(&provider_id, &anime.url);
+                if app_state.anime_selected_key != key {
+                    return;
+                }
+
+                ui.set_anime_detail_loading_text("".into());
 
                 let mut progress: HashMap<i32, storage::AnimeProgressRecord> = HashMap::new();
 
@@ -638,6 +643,8 @@ fn register_select(ui: &AppWindow, context: &AppContext) {
                 if let Some(url) = poster_url {
                     let weak = ui.as_weak();
                     let handle = poster_handle.clone();
+                    let state = state.clone();
+                    let expected_key = key.clone();
 
                     handle.spawn(async move {
                         let Some(bytes) = crate::thumbnail::download_thumbnail(&url).await else {
@@ -645,6 +652,13 @@ fn register_select(ui: &AppWindow, context: &AppContext) {
                         };
 
                         let _ = weak.upgrade_in_event_loop(move |ui| {
+                            let still_selected = state
+                                .lock()
+                                .map(|st| st.anime_selected_key == expected_key)
+                                .unwrap_or(false);
+                            if !still_selected {
+                                return;
+                            }
                             if let Ok(image) = slint::Image::load_from_data(&bytes, None) {
                                 ui.set_anime_detail_poster(image);
                                 ui.set_anime_detail_has_poster(true);
@@ -685,20 +699,33 @@ fn register_select_episode(ui: &AppWindow, context: &AppContext) {
             return;
         };
 
-        if let Ok(mut state) = context.state.lock() {
-            state.selected_episode = Some(episode.clone());
-            state.anime_selected_episode_number = episode.number;
-        }
+        let resume_label = context
+            .state
+            .lock()
+            .ok()
+            .map(|mut state| {
+                state.selected_episode = Some(episode.clone());
+                state.anime_selected_episode_number = episode.number;
+                match state.anime_resume.get(&state.anime_selected_key).copied() {
+                    Some((resume_number, secs)) if resume_number == episode.number && secs > 0 => {
+                        format!("Resume {}", format_seconds(secs))
+                    }
+                    _ => String::new(),
+                }
+            })
+            .unwrap_or_default();
 
         if let Some(ui) = weak.upgrade() {
             ui.set_anime_selected_episode_number(episode.number);
             ui.set_selected_episode_title(episode.title.clone().into());
+            ui.set_anime_resume_label(resume_label.into());
         }
 
         let weak = weak.clone();
         let state = context.state.clone();
         let manager = context.anime_manager.clone();
         let handle = context.handle.clone();
+        let selected_ep = episode.number;
 
         handle.spawn(async move {
             let heights = manager
@@ -710,6 +737,9 @@ fn register_select_episode(ui: &AppWindow, context: &AppContext) {
                 let Ok(mut app_state) = state.lock() else {
                     return;
                 };
+                if app_state.anime_selected_episode_number != selected_ep {
+                    return;
+                }
 
                 let mut qualities = vec!["Auto".to_string()];
                 for height in heights {
@@ -834,16 +864,22 @@ fn register_play_windows(
     let weak_for_ready = ui.as_weak();
     let context_for_ready = context.clone();
 
-    ui.on_anime_play_ready(move |url, headers| {
-        let headers = decode_headers(&headers);
-        let resume = context_for_ready
+    ui.on_anime_play_ready(move |url, _headers| {
+        let (resolved_url, headers, resume) = context_for_ready
             .state
             .lock()
             .ok()
-            .and_then(|state| state.anime_pending_resume);
+            .map(|mut state| {
+                let (u, h) = state
+                    .anime_pending_stream
+                    .take()
+                    .unwrap_or_else(|| (url.to_string(), Vec::new()));
+                (u, h, state.anime_pending_resume)
+            })
+            .unwrap_or_else(|| (url.to_string(), Vec::new(), None));
 
         let mut session_ref = session_for_ready.borrow_mut();
-        session_ref.request_anime_playback(url.to_string(), headers);
+        session_ref.request_anime_playback(resolved_url, headers);
         session_ref.pending_anime_resume = resume.map(|seconds| seconds as f64);
 
         if let Some(ui) = weak_for_ready.upgrade() {
@@ -890,11 +926,12 @@ fn spawn_playback(
     episode_number: i32,
     resume_seconds: Option<u64>,
 ) {
-    let (anime, episodes, quality) = {
-        let Ok(state) = context.state.lock() else {
+    let (anime, episodes, quality, play_generation) = {
+        let Ok(mut state) = context.state.lock() else {
             return;
         };
 
+        state.anime_play_generation = state.anime_play_generation.wrapping_add(1);
         (
             state.selected_anime.clone(),
             state.anime_episodes.clone(),
@@ -903,6 +940,7 @@ fn spawn_playback(
                 .first()
                 .cloned()
                 .unwrap_or_else(|| "Auto".to_string()),
+            state.anime_play_generation,
         )
     };
 
@@ -971,48 +1009,59 @@ fn spawn_playback(
             )
             .await;
 
-        let _ = weak.upgrade_in_event_loop(move |ui| match result {
-            Ok(outcome) => {
-                let stream = outcome.stream;
-
-                let mut headers = Vec::new();
-                if let Some(referer) = stream.referer {
-                    headers.push(("Referer".to_string(), referer));
-                }
-                for (key, value) in stream.headers {
-                    headers.push((key, value));
-                }
-
-                ui.set_selected_video_title(anime.title.clone().into());
-                ui.set_selected_video_channel("Anime".into());
-                ui.set_playback_position(0.0);
-                ui.set_playback_duration(0.0);
-                ui.set_timeline_seek_active(false);
-                ui.set_player_paused(true);
-                ui.set_playback_state("loading".into());
-                ui.set_anime_status_text("".into());
-
-                // Commit the durable identity in the same event-loop turn that
-                // asks the player to load the media. The 200 ms progress timer
-                // reads `anime_now_playing`, so this keeps it impossible to
-                // attribute this episode's position to a different episode.
-                if let Ok(mut app_state) = state.lock() {
-                    app_state.anime_pending_playing = Some(AnimePlaying {
-                        provider_id: anime.provider_id.clone(),
-                        anime_url: anime.url.clone(),
-                        title: anime.title.clone(),
-                        thumbnail_url: anime.thumbnail_url.clone().unwrap_or_default(),
-                        episode_number: episode.number,
-                        episode_title: episode.title.clone(),
-                    });
-                    app_state.anime_pending_resume = resume_seconds;
-                }
-
-                ui.invoke_anime_play_ready(stream.url.into(), encode_headers(&headers).into());
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            let still_current = state
+                .lock()
+                .map(|app_state| app_state.anime_play_generation == play_generation)
+                .unwrap_or(false);
+            if !still_current {
+                return;
             }
-            Err(error) => {
-                ui.set_anime_status_kind("error".into());
-                ui.set_anime_status_text(format!("Playback failed: {error}").into());
+
+            match result {
+                Ok(outcome) => {
+                    let stream = outcome.stream;
+
+                    let mut headers = Vec::new();
+                    if let Some(referer) = stream.referer {
+                        headers.push(("Referer".to_string(), referer));
+                    }
+                    for (key, value) in stream.headers {
+                        headers.push((key, value));
+                    }
+
+                    ui.set_selected_video_id("".into());
+                    ui.set_selected_video_title(anime.title.clone().into());
+                    ui.set_selected_video_channel("Anime".into());
+                    ui.set_playback_position(0.0);
+                    ui.set_playback_duration(0.0);
+                    ui.set_timeline_seek_active(false);
+                    ui.set_player_paused(true);
+                    ui.set_playback_state("loading".into());
+                    ui.set_anime_status_text("".into());
+
+                    // Commit the durable identity and raw headers in the same event-loop
+                    // turn that asks the player to load the media (avoiding `;` splitting).
+                    if let Ok(mut app_state) = state.lock() {
+                        app_state.current_video = None;
+                        app_state.anime_pending_playing = Some(AnimePlaying {
+                            provider_id: anime.provider_id.clone(),
+                            anime_url: anime.url.clone(),
+                            title: anime.title.clone(),
+                            thumbnail_url: anime.thumbnail_url.clone().unwrap_or_default(),
+                            episode_number: episode.number,
+                            episode_title: episode.title.clone(),
+                        });
+                        app_state.anime_pending_resume = resume_seconds;
+                        app_state.anime_pending_stream = Some((stream.url.clone(), headers));
+                    }
+
+                    ui.invoke_anime_play_ready(stream.url.into(), "".into());
+                }
+                Err(error) => {
+                    ui.set_anime_status_kind("error".into());
+                    ui.set_anime_status_text(format!("Playback failed: {error}").into());
+                }
             }
         });
     });
@@ -1025,14 +1074,37 @@ fn register_install(ui: &AppWindow, context: &AppContext) {
     let context = context.clone();
 
     ui.on_anime_install_plugins(move || {
+        {
+            let Ok(mut state) = context.state.lock() else {
+                return;
+            };
+            if state.anime_loading {
+                return;
+            }
+            state.anime_loading = true;
+        }
+        if let Some(ui) = weak.upgrade() {
+            ui.set_anime_loading(true);
+        }
+
         let weak = weak.clone();
         let context = context.clone();
         let handle = context.handle.clone();
 
         handle.spawn(async move {
+            let finish_loading = |weak: &slint::Weak<AppWindow>, context: &AppContext| {
+                if let Ok(mut state) = context.state.lock() {
+                    state.anime_loading = false;
+                }
+                let _ = weak.upgrade_in_event_loop(|ui| {
+                    ui.set_anime_loading(false);
+                });
+            };
+
             let registry_url = match std::env::var("MUTSUKITUBE_PLUGIN_REGISTRY_URL") {
                 Ok(value) if !value.trim().is_empty() => value,
                 _ => {
+                    finish_loading(&weak, &context);
                     let _ = weak.upgrade_in_event_loop(|ui| {
                         ui.set_anime_status_kind("error".into());
                         ui.set_anime_status_text("Plugin registry URL is not configured".into());
@@ -1049,6 +1121,7 @@ fn register_install(ui: &AppWindow, context: &AppContext) {
             let client = match reqwest::Client::builder().build() {
                 Ok(client) => client,
                 Err(error) => {
+                    finish_loading(&weak, &context);
                     let message = format!("HTTP client error: {error}");
                     let _ = weak.upgrade_in_event_loop(move |ui| {
                         ui.set_anime_status_kind("error".into());
@@ -1072,6 +1145,7 @@ fn register_install(ui: &AppWindow, context: &AppContext) {
             {
                 Ok(bytes) => bytes,
                 Err(error) => {
+                    finish_loading(&weak, &context);
                     let (kind, message) = updater_error("Manifest download failed", &error);
                     let _ = weak.upgrade_in_event_loop(move |ui| {
                         ui.set_anime_status_kind(kind.into());
@@ -1085,6 +1159,7 @@ fn register_install(ui: &AppWindow, context: &AppContext) {
                 match updater::download_artifact(&client, &signature_url, 4096).await {
                     Ok(bytes) => bytes,
                     Err(error) => {
+                        finish_loading(&weak, &context);
                         let message = format!("Signature download failed: {error}");
                         let _ = weak.upgrade_in_event_loop(move |ui| {
                             ui.set_anime_status_kind("error".into());
@@ -1099,6 +1174,7 @@ fn register_install(ui: &AppWindow, context: &AppContext) {
                 match updater::verify_manifest(&manifest_bytes, &signature_hex, &public_key) {
                     Ok(manifest) => manifest,
                     Err(error) => {
+                        finish_loading(&weak, &context);
                         let message = format!("Manifest verification failed: {error}");
                         let _ = weak.upgrade_in_event_loop(move |ui| {
                             ui.set_anime_status_kind("error".into());
@@ -1111,6 +1187,7 @@ fn register_install(ui: &AppWindow, context: &AppContext) {
             let base_dir = updater::plugin_base_dir();
 
             if updater::is_version_failed(&base_dir, &manifest.version) {
+                finish_loading(&weak, &context);
                 let version = manifest.version.clone();
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     ui.set_anime_status_kind("error".into());
@@ -1125,6 +1202,16 @@ fn register_install(ui: &AppWindow, context: &AppContext) {
             }
 
             let artifacts = updater::select_artifacts(&manifest, "windows", "amd64");
+            if artifacts.is_empty() {
+                finish_loading(&weak, &context);
+                let _ = weak.upgrade_in_event_loop(|ui| {
+                    ui.set_anime_status_kind("error".into());
+                    ui.set_anime_status_text(
+                        "No compatible plugin artifacts found in manifest".into(),
+                    );
+                });
+                return;
+            }
 
             for artifact in artifacts {
                 let provider = artifact.provider.clone();
@@ -1136,6 +1223,7 @@ fn register_install(ui: &AppWindow, context: &AppContext) {
                 let url = match updater::artifact_download_url(&manifest, artifact) {
                     Ok(url) => url,
                     Err(error) => {
+                        finish_loading(&weak, &context);
                         let message = format!("Invalid artifact URL: {error}");
                         let _ = weak.upgrade_in_event_loop(move |ui| {
                             ui.set_anime_status_kind("error".into());
@@ -1151,6 +1239,7 @@ fn register_install(ui: &AppWindow, context: &AppContext) {
                     {
                         Ok(bytes) => bytes,
                         Err(error) => {
+                            finish_loading(&weak, &context);
                             let (kind, message) = updater_error("Download failed", &error);
                             let _ = weak.upgrade_in_event_loop(move |ui| {
                                 ui.set_anime_status_kind(kind.into());
@@ -1166,6 +1255,7 @@ fn register_install(ui: &AppWindow, context: &AppContext) {
                 });
 
                 if let Err(error) = updater::verify_artifact_bytes(artifact, &bytes) {
+                    finish_loading(&weak, &context);
                     let message = format!("Artifact verification failed: {error}");
                     let _ = weak.upgrade_in_event_loop(move |ui| {
                         ui.set_anime_status_kind("error".into());
@@ -1182,6 +1272,7 @@ fn register_install(ui: &AppWindow, context: &AppContext) {
                 if let Err(error) =
                     updater::install_artifact(&base_dir, &manifest.version, artifact, &bytes)
                 {
+                    finish_loading(&weak, &context);
                     let message = format!("Install failed: {error}");
                     let _ = weak.upgrade_in_event_loop(move |ui| {
                         ui.set_anime_status_kind("error".into());
@@ -1192,6 +1283,7 @@ fn register_install(ui: &AppWindow, context: &AppContext) {
             }
 
             if let Err(error) = updater::activate_version(&base_dir, &manifest.version) {
+                finish_loading(&weak, &context);
                 let message = format!("Activation failed: {error}");
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     ui.set_anime_status_kind("error".into());
@@ -1206,10 +1298,15 @@ fn register_install(ui: &AppWindow, context: &AppContext) {
                 .anime_manager
                 .reload_registry(Some(base_dir.join(&manifest.version)));
 
+            finish_loading(&weak, &context);
             let version = manifest.version.clone();
+            let weak_refresh = weak.clone();
+            let ctx_refresh = context.clone();
             let _ = weak.upgrade_in_event_loop(move |ui| {
+                ui.set_anime_plugins_ready(true);
                 ui.set_anime_status_kind("info".into());
                 ui.set_anime_status_text(format!("Plugins {version} installed").into());
+                refresh_home(weak_refresh, ctx_refresh, None);
             });
         });
     });
@@ -1222,29 +1319,4 @@ fn updater_error(prefix: &str, error: &updater::UpdaterError) -> (&'static str, 
         }
         _ => ("error", format!("{prefix}: {error}")),
     }
-}
-
-fn encode_headers(headers: &[(String, String)]) -> String {
-    headers
-        .iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect::<Vec<_>>()
-        .join(";")
-}
-
-fn decode_headers(value: &str) -> Vec<(String, String)> {
-    value
-        .split(';')
-        .filter(|entry| !entry.is_empty())
-        .filter_map(|entry| {
-            let mut parts = entry.splitn(2, '=');
-            let key = parts.next()?.trim().to_string();
-            let value = parts.next()?.trim().to_string();
-            if key.is_empty() {
-                None
-            } else {
-                Some((key, value))
-            }
-        })
-        .collect()
 }

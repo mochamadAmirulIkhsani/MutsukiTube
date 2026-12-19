@@ -77,6 +77,12 @@ pub struct AppState {
 
     pub anime_pending_resume: Option<u64>,
 
+    pub anime_pending_stream: Option<(String, Vec<(String, String)>)>,
+
+    pub anime_play_generation: u64,
+
+    pub current_video: Option<Video>,
+
     /// Last unix second we persisted playback progress.
     pub anime_last_progress_save: u64,
 

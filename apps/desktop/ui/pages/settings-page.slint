@@ -186,11 +186,8 @@ export component SettingsPage inherits Rectangle {
 
                     path-input := LineEdit {
                         placeholder-text: "Path to subscriptions.csv or langganan.csv";
-                        text: root.import-file-path;
+                        text <=> root.import-file-path;
                         horizontal-stretch: 1;
-                        edited => {
-                            root.import-file-path = self.text;
-                        }
                     }
 
                     Button {

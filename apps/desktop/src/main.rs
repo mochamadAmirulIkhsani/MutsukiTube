@@ -242,6 +242,9 @@ fn main() -> Result<(), slint::PlatformError> {
     #[cfg(target_os = "windows")]
     handlers::player::register(&ui, &context, native_session.clone());
 
+    #[cfg(not(target_os = "windows"))]
+    handlers::player::register(&ui, &context);
+
     #[cfg(target_os = "windows")]
     handlers::player_controls::register(&ui, native_session.clone());
 
@@ -269,6 +272,24 @@ fn main() -> Result<(), slint::PlatformError> {
             };
 
             let _ = navigation::navigate_back(&ui, &context);
+        });
+    }
+
+    {
+        let weak = ui.as_weak();
+        let context = context.clone();
+
+        ui.on_nav_search_page(move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+
+            let query = ui.get_search_query().to_string();
+            navigation::push_navigation(
+                &ui,
+                &context,
+                navigation::NavEntry::new(navigation::NavRoute::YouTubeSearch { query }),
+            );
         });
     }
 
@@ -435,7 +456,17 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             };
 
-            let video_id = ui.get_selected_video_id().to_string();
+            let mut video_id = ui.get_selected_video_id().to_string();
+            if video_id.is_empty()
+                && let Ok(st) = context.state.lock()
+            {
+                video_id = st
+                    .anime_now_playing
+                    .as_ref()
+                    .or(st.anime_pending_playing.as_ref())
+                    .map(|p| p.anime_url.clone())
+                    .unwrap_or_default();
+            }
             if !video_id.is_empty() {
                 navigation::push_navigation(
                     &ui,
@@ -445,46 +476,6 @@ fn main() -> Result<(), slint::PlatformError> {
             } else {
                 ui.set_current_page("watch".into());
             }
-        });
-    }
-
-    {
-        let weak = ui.as_weak();
-        let context = context.clone();
-
-        ui.on_load_home(move || {
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
-
-            navigation::push_navigation(
-                &ui,
-                &context,
-                navigation::NavEntry::new(navigation::NavRoute::YouTubeHome),
-            );
-        });
-    }
-
-    {
-        let weak = ui.as_weak();
-        let context = context.clone();
-
-        ui.on_load_home_topic(move |topic| {
-            let topic = topic.to_string();
-
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
-
-            navigation::push_navigation(
-                &ui,
-                &context,
-                navigation::NavEntry::new(navigation::NavRoute::YouTubeSearch {
-                    query: topic.clone(),
-                }),
-            );
-
-            ui.invoke_search(topic.into());
         });
     }
 
@@ -555,6 +546,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let surface_visible = Cell::new(false);
         let was_minimized = Cell::new(false);
         let video_loading = Cell::new(false);
+        let init_failed = Cell::new(false);
         let last_playback_state = RefCell::new(String::new());
         let seeking_ticks = Cell::new(0u32);
         let state_for_timer = state.clone();
@@ -616,6 +608,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     session.pending_anime_source.is_some() || session.pending_video_id.is_some();
 
                 if transition_pending {
+                    init_failed.set(false);
                     video_loading.set(true);
                 } else if video_loading.get() {
                     match playback_state.as_str() {
@@ -781,7 +774,15 @@ fn main() -> Result<(), slint::PlatformError> {
                 session.controller.on_navigation(is_watch);
 
                 if !is_watch && !pip_active {
+                    if session.controller.playback_state()
+                        == crate::player_controller::PlaybackState::Loading
+                    {
+                        let _ = session.controller.stop();
+                    }
                     session.pending_video_id = None;
+                    session.pending_anime_source = None;
+                    session.pending_anime_headers.clear();
+                    session.pending_anime_resume = None;
                     video_loading.set(false);
 
                     if surface_visible.get() {
@@ -888,6 +889,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
 
                 if !session.controller.is_initialized() {
+                    if init_failed.get() {
+                        return;
+                    }
                     let hwnd = match session.surface.as_ref() {
                         Some(surface) => surface.hwnd() as usize,
                         None => return,
@@ -895,6 +899,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
                     match session.controller.initialize(hwnd) {
                         Ok(()) => {
+                            init_failed.set(false);
                             println!("[MutsukiTube] Embedded player ready");
 
                             let initial_volume = ui.get_playback_volume() as f64;
@@ -907,6 +912,11 @@ fn main() -> Result<(), slint::PlatformError> {
                         }
                         Err(error) => {
                             eprintln!("[MutsukiTube] Player init error: {error}");
+
+                            init_failed.set(true);
+                            session.pending_anime_source = None;
+                            session.pending_anime_headers.clear();
+                            session.pending_anime_resume = None;
 
                             ui.set_player_ready(false);
                             ui.set_playback_state("error".into());
@@ -1043,6 +1053,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 let should_show_surface = (is_watch || pip_active)
                     && !is_minimized
                     && !is_loading
+                    && controller_state != "loading"
                     && controller_state != "error"
                     && geometry.is_some();
 
@@ -1075,7 +1086,10 @@ fn main() -> Result<(), slint::PlatformError> {
     #[cfg(target_os = "windows")]
     {
         surface_timer.stop();
-        native_session.borrow_mut().shutdown();
+        let mut session = native_session.borrow_mut();
+        let tl = session.controller.timeline();
+        flush_anime_progress(&state, tl.position, tl.duration);
+        session.shutdown();
     }
 
     result

@@ -238,6 +238,7 @@ export component AppWindow inherits Window {
     // Navigation stack (Phase 5.5.2)
     callback nav-back();
     callback nav-search(string);
+    callback nav-search-page();
     callback nav-history();
     callback nav-favorites();
     callback nav-library-playlist(string);
@@ -299,7 +300,7 @@ export component AppWindow inherits Window {
             }
 
             nav-search => {
-                root.nav-search(root.search-query);
+                root.nav-search-page();
             }
 
             nav-anime => {
@@ -492,7 +493,7 @@ export component AppWindow inherits Window {
                 loading-more: root.loading-more;
                 has-more: root.has-more;
                 status-text: root.status-text;
-                search-query: root.search-query;
+                search-query <=> root.search-query;
 
                 search(query) => {
                     root.nav-search(query);
@@ -559,7 +560,7 @@ export component AppWindow inherits Window {
                 resume-label: root.anime-resume-label;
 
                 qualities: root.anime-qualities;
-                selected-quality: root.selected-anime-quality;
+                selected-quality <=> root.selected-anime-quality;
 
                 search(query) => {
                     root.anime-search(query);
@@ -659,7 +660,7 @@ export component AppWindow inherits Window {
                     playback-position <=> root.playback-position;
                     seeking <=> root.timeline-seek-active;
                     playback-duration: root.playback-duration;
-                    playback-volume: root.playback-volume;
+                    playback-volume <=> root.playback-volume;
                     playback-state: root.playback-state;
 
                     fullscreen-mode: root.fullscreen-mode;
@@ -775,7 +776,7 @@ export component AppWindow inherits Window {
                 playlists: root.playlist-names;
 
                 library-mode: root.library-mode;
-                selected-playlist: root.selected-playlist;
+                selected-playlist <=> root.selected-playlist;
 
                 loading: root.library-loading;
                 status-text: root.library-status;

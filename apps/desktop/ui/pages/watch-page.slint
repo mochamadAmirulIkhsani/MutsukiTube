@@ -24,7 +24,7 @@ export component WatchPage inherits Rectangle {
 
     in-out property <float> playback-position: 0;
     in property <float> playback-duration: 0;
-    in property <float> playback-volume: 70;
+    in-out property <float> playback-volume: 70;
 
     in property <string> playback-state: "idle";
     in property <bool> fullscreen-mode: false;
@@ -298,7 +298,7 @@ export component WatchPage inherits Rectangle {
                 maximum: 100;
                 step: 1;
 
-                value: root.playback-volume;
+                value <=> root.playback-volume;
                 enabled: root.player-ready;
 
                 horizontal-stretch: 1;

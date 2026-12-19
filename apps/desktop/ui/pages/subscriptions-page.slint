@@ -355,10 +355,9 @@ export component SubscriptionsPage inherits Rectangle {
 
                             search-input := LineEdit {
                                 placeholder-text: "Search subscribed channels...";
-                                text: root.filter-query;
+                                text <=> root.filter-query;
                                 width: 280px;
                                 edited => {
-                                    root.filter-query = self.text;
                                     root.filter-changed(self.text);
                                 }
                             }

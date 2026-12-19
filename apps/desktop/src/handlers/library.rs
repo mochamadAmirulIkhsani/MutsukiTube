@@ -19,8 +19,9 @@ use crate::{
 
 fn find_video(state: &AppState, video_id: &str) -> Option<Video> {
     state
-        .search_results
+        .current_video
         .iter()
+        .chain(state.search_results.iter())
         .chain(state.home_results.iter())
         .chain(state.trending_results.iter())
         .chain(state.subscriptions_channel_videos.iter())
