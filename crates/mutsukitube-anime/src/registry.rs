@@ -1,5 +1,4 @@
 use crate::errors::*;
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -142,6 +141,21 @@ pub fn discover_provider_binary(dir: &Path, provider_id: &str) -> Option<PathBuf
                 continue;
             }
             let name = entry.file_name().to_string_lossy().to_lowercase();
+            if name.starts_with('.')
+                || name.ends_with(".tmp")
+                || name.ends_with(".bak")
+                || name.ends_with(".sig")
+                || name.ends_with(".json")
+            {
+                continue;
+            }
+            if cfg!(windows) {
+                if !name.ends_with(".exe") {
+                    continue;
+                }
+            } else if name.ends_with(".exe") || name.contains("windows") {
+                continue;
+            }
             if name.contains(provider_id) {
                 matches.push(path);
             }
@@ -168,12 +182,15 @@ fn candidate_file_names(provider_id: &str) -> Vec<String> {
         other => other,
     };
 
-    let mut names = BTreeSet::new();
-    names.insert(provider_id.to_string());
-    names.insert(format!("{provider_id}.exe"));
-    names.insert(format!("{provider_id}-{os_name}-{arch_name}"));
-    names.insert(format!("{provider_id}-{os_name}-{arch_name}.exe"));
-    names.into_iter().collect()
+    let mut names = Vec::new();
+    if cfg!(windows) {
+        names.push(format!("{provider_id}-{os_name}-{arch_name}.exe"));
+        names.push(format!("{provider_id}.exe"));
+    } else {
+        names.push(format!("{provider_id}-{os_name}-{arch_name}"));
+        names.push(provider_id.to_string());
+    }
+    names
 }
 
 #[cfg(test)]
@@ -195,6 +212,24 @@ mod tests {
 
         let found = discover_provider_binary(tmp.path(), "ylnime").unwrap();
         assert_eq!(found, path);
+    }
+
+    #[test]
+    fn discovers_platform_binary_and_ignores_temp_files() {
+        let tmp = TempDir::new().unwrap();
+        let temp_name = ".ylnime-windows-amd64.exe.tmp";
+        let real_name = if cfg!(windows) {
+            "ylnime-windows-amd64.exe"
+        } else {
+            "ylnime-linux-amd64"
+        };
+        fs::write(tmp.path().join(temp_name), b"partial").unwrap();
+        fs::write(tmp.path().join("ylnime.sig"), b"sig").unwrap();
+        let real_path = tmp.path().join(real_name);
+        fs::write(&real_path, b"bin").unwrap();
+
+        let found = discover_provider_binary(tmp.path(), "ylnime").unwrap();
+        assert_eq!(found, real_path);
     }
 
     #[test]

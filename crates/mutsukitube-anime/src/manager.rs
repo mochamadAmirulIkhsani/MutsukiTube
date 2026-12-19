@@ -108,8 +108,20 @@ impl AnimeManager {
         let dir = plugin_dir.unwrap_or_else(|| self.plugin_dir.clone());
         let registry = ProviderRegistry::with_standard(Some(dir.clone()));
         *self.registry.lock().unwrap() = registry;
-        *self.processes.lock().unwrap() = HashMap::new();
-        // Update plugin_dir? keep original
+        let drained: Vec<_> = self
+            .processes
+            .lock()
+            .unwrap()
+            .drain()
+            .map(|(_, proc)| proc)
+            .collect();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            for proc in drained {
+                handle.spawn(async move {
+                    proc.shutdown().await;
+                });
+            }
+        }
     }
 
     fn process_for(
@@ -354,7 +366,8 @@ impl AnimeManager {
         let mut cancelled = false;
         let providers = self.registry.lock().unwrap().ids_by_priority();
 
-        for (attempt_count, provider_id) in providers.into_iter().enumerate() {
+        let mut attempt_count = 0usize;
+        for provider_id in providers {
             if cancel.load(Ordering::Relaxed) {
                 cancelled = true;
                 break;
@@ -381,6 +394,7 @@ impl AnimeManager {
                 continue;
             }
 
+            attempt_count += 1;
             match self.search(&provider_id, query).await {
                 Ok(results) => {
                     if debug_logging_enabled() {
@@ -470,7 +484,8 @@ impl AnimeManager {
             }
         }
 
-        for (attempt_count, provider_id) in providers.into_iter().enumerate() {
+        let mut attempt_count = 0usize;
+        for provider_id in providers {
             if cancel.load(Ordering::Relaxed) {
                 return Err(AnimeError::new(
                     CATEGORY_CANCELLED,
@@ -501,6 +516,7 @@ impl AnimeManager {
                 continue;
             }
 
+            attempt_count += 1;
             let (target_anime, target_episode) = if provider_id == selected_anime.provider_id {
                 (selected_anime.clone(), selected_episode.clone())
             } else {

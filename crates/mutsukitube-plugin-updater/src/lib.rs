@@ -1,9 +1,13 @@
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub const MAX_MANIFEST_BYTES: usize = 1 << 20;
 
@@ -153,9 +157,7 @@ pub fn verify_manifest(
             manifest.schema
         )));
     }
-    if manifest.version.trim().is_empty() {
-        return Err(UpdaterError::InvalidManifest("missing version".into()));
-    }
+    validate_version(&manifest.version)?;
     for artifact in &manifest.artifacts {
         validate_artifact(artifact)?;
     }
@@ -197,33 +199,103 @@ fn validate_artifact(artifact: &Artifact) -> Result<(), UpdaterError> {
 }
 
 fn validate_relative_path(path: &str) -> Result<(), UpdaterError> {
-    if path.is_empty() || path.starts_with('/') || path.starts_with('\\') {
+    if path.is_empty()
+        || path.contains(':')
+        || path.contains('\0')
+        || path.contains('\\')
+        || path.starts_with('/')
+        || path
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
         return Err(UpdaterError::UnsafePath(path.to_string()));
     }
-    if path.contains("..") || path.contains('\\') {
-        return Err(UpdaterError::UnsafePath(path.to_string()));
-    }
-    let file_name = Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("");
-    if file_name.is_empty() || file_name != path {
-        // Allow simple nested release paths, but reject traversal and drive letters.
-        if path.contains(':') {
-            return Err(UpdaterError::UnsafePath(path.to_string()));
+
+    let mut has_component = false;
+    for component in Path::new(path).components() {
+        match component {
+            Component::Normal(_) => has_component = true,
+            _ => return Err(UpdaterError::UnsafePath(path.to_string())),
         }
+    }
+
+    if !has_component {
+        return Err(UpdaterError::UnsafePath(path.to_string()));
     }
     Ok(())
 }
 
 fn validate_url(url: &str) -> Result<(), UpdaterError> {
-    if url.starts_with("https://") {
-        return Ok(());
+    let parsed = reqwest::Url::parse(url).map_err(|_| UpdaterError::UnsafeUrl(url.to_string()))?;
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" if matches!(parsed.host_str(), Some("127.0.0.1") | Some("localhost")) => Ok(()),
+        _ => Err(UpdaterError::UnsafeUrl(url.to_string())),
     }
-    if url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost") {
-        return Ok(());
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ParsedVersion {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    prerelease: Option<String>,
+}
+
+fn parse_version(raw: &str) -> Result<ParsedVersion, UpdaterError> {
+    if raw.is_empty()
+        || raw.contains('/')
+        || raw.contains('\\')
+        || raw.contains("..")
+        || raw.contains(':')
+        || raw.contains('\0')
+    {
+        return Err(UpdaterError::UnsafePath(format!("invalid version: {raw}")));
     }
-    Err(UpdaterError::UnsafeUrl(url.to_string()))
+
+    let trimmed = raw.strip_prefix('v').unwrap_or(raw);
+    let (core, prerelease) = match trimmed.split_once('-') {
+        Some((core, pre)) => {
+            if pre.is_empty()
+                || !pre
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+            {
+                return Err(UpdaterError::UnsafePath(format!("invalid version: {raw}")));
+            }
+            (core, Some(pre.to_string()))
+        }
+        None => (trimmed, None),
+    };
+
+    let mut parts = core.split('.');
+    let major = parts
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .ok_or_else(|| UpdaterError::UnsafePath(format!("invalid version: {raw}")))?;
+    let minor = parts
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .ok_or_else(|| UpdaterError::UnsafePath(format!("invalid version: {raw}")))?;
+    let patch = parts
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .ok_or_else(|| UpdaterError::UnsafePath(format!("invalid version: {raw}")))?;
+
+    if parts.next().is_some() {
+        return Err(UpdaterError::UnsafePath(format!("invalid version: {raw}")));
+    }
+
+    Ok(ParsedVersion {
+        major,
+        minor,
+        patch,
+        prerelease,
+    })
+}
+
+fn validate_version(version: &str) -> Result<(), UpdaterError> {
+    parse_version(version).map(|_| ())
 }
 
 pub fn select_artifacts<'a>(manifest: &'a Manifest, os: &str, arch: &str) -> Vec<&'a Artifact> {
@@ -264,6 +336,7 @@ pub fn verify_artifact_bytes(artifact: &Artifact, bytes: &[u8]) -> Result<(), Up
 }
 
 pub fn accepts_version(current: Option<&str>, candidate: &str) -> Result<(), UpdaterError> {
+    validate_version(candidate)?;
     let Some(current) = current else {
         return Ok(());
     };
@@ -277,26 +350,47 @@ pub fn accepts_version(current: Option<&str>, candidate: &str) -> Result<(), Upd
     }
 }
 
-fn compare_versions(left: &str, right: &str) -> i32 {
-    let left = left.trim_start_matches('v');
-    let right = right.trim_start_matches('v');
-    let left_parts: Vec<i64> = left
-        .split('.')
-        .map(|part| part.parse().unwrap_or(0))
-        .collect();
-    let right_parts: Vec<i64> = right
-        .split('.')
-        .map(|part| part.parse().unwrap_or(0))
-        .collect();
-    let max = left_parts.len().max(right_parts.len());
-    for index in 0..max {
-        let l = left_parts.get(index).copied().unwrap_or(0);
-        let r = right_parts.get(index).copied().unwrap_or(0);
-        if l != r {
-            return if l > r { 1 } else { -1 };
+fn compare_prerelease(left: &str, right: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let mut l_parts = left.split('.');
+    let mut r_parts = right.split('.');
+    loop {
+        match (l_parts.next(), r_parts.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(l), Some(r)) if l == r => continue,
+            (Some(l), Some(r)) => match (l.parse::<u64>(), r.parse::<u64>()) {
+                (Ok(ln), Ok(rn)) => return ln.cmp(&rn),
+                (Ok(_), Err(_)) => return Ordering::Less,
+                (Err(_), Ok(_)) => return Ordering::Greater,
+                (Err(_), Err(_)) => return l.cmp(r),
+            },
         }
     }
-    0
+}
+
+fn compare_versions(left: &str, right: &str) -> i32 {
+    use std::cmp::Ordering;
+    let (Ok(l), Ok(r)) = (parse_version(left), parse_version(right)) else {
+        return -1;
+    };
+    let core_ord = (l.major, l.minor, l.patch).cmp(&(r.major, r.minor, r.patch));
+    let ord = if core_ord != Ordering::Equal {
+        core_ord
+    } else {
+        match (l.prerelease.as_deref(), r.prerelease.as_deref()) {
+            (None, None) => Ordering::Equal,
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (Some(lp), Some(rp)) => compare_prerelease(lp, rp),
+        }
+    };
+    match ord {
+        Ordering::Greater => 1,
+        Ordering::Equal => 0,
+        Ordering::Less => -1,
+    }
 }
 
 pub fn plugin_base_dir() -> PathBuf {
@@ -321,11 +415,81 @@ pub fn load_state(base_dir: &Path) -> PluginState {
         .unwrap_or_default()
 }
 
+fn write_file_atomic(
+    destination: &Path,
+    bytes: &[u8],
+    executable: bool,
+) -> Result<(), UpdaterError> {
+    let parent = destination
+        .parent()
+        .ok_or_else(|| UpdaterError::UnsafePath(destination.display().to_string()))?;
+    let file_name = destination
+        .file_name()
+        .ok_or_else(|| UpdaterError::UnsafePath(destination.display().to_string()))?
+        .to_string_lossy();
+    let nonce = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let temp_path = parent.join(format!(".{file_name}.{pid}.{nonce}.tmp"));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        #[cfg(unix)]
+        if executable {
+            use std::os::unix::fs::PermissionsExt;
+            let perms = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(&temp_path, perms)?;
+        }
+        #[cfg(not(unix))]
+        let _ = executable;
+        Ok(())
+    })();
+
+    if let Err(error) = write_res {
+        let _ = fs::remove_file(&temp_path);
+        return Err(UpdaterError::Io(error.to_string()));
+    }
+
+    #[cfg(windows)]
+    let rename_res = if destination.exists() {
+        let backup_path = parent.join(format!(".{file_name}.{pid}.{nonce}.bak"));
+        let _ = fs::remove_file(&backup_path);
+        fs::rename(destination, &backup_path).and_then(|()| {
+            match fs::rename(&temp_path, destination) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&backup_path);
+                    Ok(())
+                }
+                Err(err) => {
+                    let _ = fs::rename(&backup_path, destination);
+                    Err(err)
+                }
+            }
+        })
+    } else {
+        fs::rename(&temp_path, destination)
+    };
+
+    #[cfg(not(windows))]
+    let rename_res = fs::rename(&temp_path, destination);
+
+    if let Err(error) = rename_res {
+        let _ = fs::remove_file(&temp_path);
+        return Err(UpdaterError::Io(error.to_string()));
+    }
+
+    Ok(())
+}
+
 pub fn save_state(base_dir: &Path, state: &PluginState) -> Result<(), UpdaterError> {
     fs::create_dir_all(base_dir).map_err(|error| UpdaterError::Io(error.to_string()))?;
     let data =
         serde_json::to_vec_pretty(state).map_err(|error| UpdaterError::Io(error.to_string()))?;
-    fs::write(state_path(base_dir), data).map_err(|error| UpdaterError::Io(error.to_string()))
+    write_file_atomic(&state_path(base_dir), &data, false)
 }
 
 pub fn install_artifact(
@@ -334,7 +498,8 @@ pub fn install_artifact(
     artifact: &Artifact,
     bytes: &[u8],
 ) -> Result<PathBuf, UpdaterError> {
-    accepts_version(None, version)?;
+    validate_version(version)?;
+    validate_relative_path(&artifact.path)?;
     verify_artifact_bytes(artifact, bytes)?;
 
     let version_dir = base_dir.join(version);
@@ -345,13 +510,7 @@ pub fn install_artifact(
         .ok_or_else(|| UpdaterError::UnsafePath(artifact.path.clone()))?;
     let destination = version_dir.join(file_name);
 
-    let temp_path = version_dir.join(format!(".{}.tmp", file_name.to_string_lossy()));
-    fs::write(&temp_path, bytes).map_err(|error| UpdaterError::Io(error.to_string()))?;
-    if destination.exists() {
-        let _ = fs::remove_file(&destination);
-    }
-    fs::rename(&temp_path, &destination).map_err(|error| UpdaterError::Io(error.to_string()))?;
-
+    write_file_atomic(&destination, bytes, true)?;
     Ok(destination)
 }
 
@@ -361,11 +520,12 @@ pub async fn download_artifact(
     max_bytes: usize,
 ) -> Result<Vec<u8>, UpdaterError> {
     validate_url(url)?;
-    let response = client
+    let mut response = client
         .get(url)
         .send()
         .await
         .map_err(|error| UpdaterError::Network(error.to_string()))?;
+    validate_url(response.url().as_str())?;
     if !response.status().is_success() {
         return Err(UpdaterError::Network(format!("HTTP {}", response.status())));
     }
@@ -377,17 +537,22 @@ pub async fn download_artifact(
             actual: length as usize,
         });
     }
-    let bytes = response
-        .bytes()
+    let mut buffer = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|error| UpdaterError::Network(error.to_string()))?;
-    if bytes.len() > max_bytes {
-        return Err(UpdaterError::TooLarge {
-            limit: max_bytes,
-            actual: bytes.len(),
-        });
+        .map_err(|error| UpdaterError::Network(error.to_string()))?
+    {
+        let next_len = buffer.len().saturating_add(chunk.len());
+        if next_len > max_bytes {
+            return Err(UpdaterError::TooLarge {
+                limit: max_bytes,
+                actual: next_len,
+            });
+        }
+        buffer.extend_from_slice(&chunk);
     }
-    Ok(bytes.to_vec())
+    Ok(buffer)
 }
 
 pub fn artifact_download_url(
@@ -412,8 +577,11 @@ pub fn mark_version_failed(base_dir: &Path, version: &str) -> Result<(), Updater
         state.failed_versions.push(version.to_string());
     }
     if state.active_version.as_deref() == Some(version) {
-        state.active_version = state.previous_version.clone();
-        state.previous_version = None;
+        let candidate = state
+            .previous_version
+            .take()
+            .filter(|prev| !state.failed_versions.iter().any(|item| item == prev));
+        state.active_version = candidate;
     }
     state.last_check_unix = Some(now_unix());
     save_state(base_dir, &state)
@@ -429,6 +597,12 @@ pub fn is_version_failed(base_dir: &Path, version: &str) -> bool {
 pub fn rollback_to_previous(base_dir: &Path) -> Result<Option<String>, UpdaterError> {
     let mut state = load_state(base_dir);
     if let Some(previous) = state.previous_version.clone() {
+        if state.failed_versions.iter().any(|item| item == &previous) {
+            state.previous_version = None;
+            state.last_check_unix = Some(now_unix());
+            save_state(base_dir, &state)?;
+            return Ok(state.active_version);
+        }
         state.active_version = Some(previous.clone());
         state.previous_version = None;
         state.last_check_unix = Some(now_unix());
@@ -443,7 +617,13 @@ pub fn active_version(base_dir: &Path) -> Option<String> {
 }
 
 pub fn activate_version(base_dir: &Path, version: &str) -> Result<(), UpdaterError> {
+    validate_version(version)?;
     let mut state = load_state(base_dir);
+    if state.failed_versions.iter().any(|item| item == version) {
+        return Err(UpdaterError::InvalidManifest(format!(
+            "version {version} previously failed"
+        )));
+    }
     if let Some(current) = state.active_version.clone() {
         accepts_version(Some(&current), version)?;
         if current != version {
@@ -534,6 +714,29 @@ mod tests {
         let artifact = &manifest().artifacts[0];
         verify_artifact_bytes(artifact, b"hello").unwrap();
         assert!(verify_artifact_bytes(artifact, b"world").is_err());
+    }
+
+    #[test]
+    fn rejects_version_path_traversal_and_unsafe_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let artifact = &manifest().artifacts[0];
+        assert!(install_artifact(temp.path(), "../evil", artifact, b"hello").is_err());
+        assert!(install_artifact(temp.path(), "C:\\evil", artifact, b"hello").is_err());
+        assert!(activate_version(temp.path(), "../../escape").is_err());
+        assert!(validate_relative_path(".").is_err());
+        assert!(validate_relative_path("foo/.").is_err());
+        assert!(validate_relative_path("C:evil.exe").is_err());
+    }
+
+    #[test]
+    fn rejects_url_host_bypass_and_prerelease_downgrade() {
+        assert!(validate_url("http://localhost.evil.com/p").is_err());
+        assert!(validate_url("http://127.0.0.1.evil.com/p").is_err());
+        assert!(validate_url("http://localhost@evil.com/p").is_err());
+        assert!(validate_url("http://127.0.0.1:8080/p").is_ok());
+        assert!(validate_url("https://example.com/p").is_ok());
+        assert!(accepts_version(Some("v0.2.0"), "v0.2.0-alpha").is_err());
+        assert!(accepts_version(Some("v0.2.0-alpha"), "v0.2.0").is_ok());
     }
 
     #[test]

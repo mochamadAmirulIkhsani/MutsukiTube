@@ -3,11 +3,14 @@ use crate::ipc::{IpcRequest, IpcResponse, MAX_IPC_LINE_BYTES};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
+use std::sync::{Arc, Weak};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, oneshot};
 use tokio::time::{Duration, timeout};
+
+const MAX_STDERR_LINE_BYTES: usize = 4096;
+const HEALTHY_UPTIME_RESET: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessStatus {
@@ -59,11 +62,11 @@ impl ProcessTimeouts {
 
 struct ProcessState {
     child: Option<Child>,
-    stdin: Option<tokio::process::ChildStdin>,
     stdout_task: Option<tokio::task::JoinHandle<()>>,
     stderr_task: Option<tokio::task::JoinHandle<()>>,
     pending: HashMap<String, oneshot::Sender<Result<IpcResponse, AnimeError>>>,
     counter: u64,
+    generation: u64,
     status: ProcessStatus,
     stderr_tail: Vec<String>,
     restarts: u32,
@@ -78,6 +81,53 @@ pub struct ProviderProcess {
     pub expected_protocol: u32,
     pub timeouts: ProcessTimeouts,
     state: Arc<Mutex<ProcessState>>,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
+}
+
+struct PendingGuard {
+    state: Arc<Mutex<ProcessState>>,
+    request_id: String,
+    active: bool,
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        if let Ok(mut st) = self.state.try_lock() {
+            st.pending.remove(&self.request_id);
+        } else {
+            let state = Arc::clone(&self.state);
+            let id = std::mem::take(&mut self.request_id);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    state.lock().await.pending.remove(&id);
+                });
+            }
+        }
+    }
+}
+
+impl Drop for ProviderProcess {
+    fn drop(&mut self) {
+        if let Ok(mut st) = self.state.try_lock() {
+            st.status = ProcessStatus::ShuttingDown;
+            if let Some(handle) = st.stdout_task.take() {
+                handle.abort();
+            }
+            if let Some(handle) = st.stderr_task.take() {
+                handle.abort();
+            }
+            if let Some(mut child) = st.child.take() {
+                let _ = child.start_kill();
+            }
+            st.pending.clear();
+        }
+        if let Ok(mut stdin) = self.stdin.try_lock() {
+            stdin.take();
+        }
+    }
 }
 
 impl ProviderProcess {
@@ -90,11 +140,11 @@ impl ProviderProcess {
     ) -> Arc<Self> {
         let state = Arc::new(Mutex::new(ProcessState {
             child: None,
-            stdin: None,
             stdout_task: None,
             stderr_task: None,
             pending: HashMap::new(),
             counter: 0,
+            generation: 0,
             status: ProcessStatus::Cold,
             stderr_tail: Vec::new(),
             restarts: 0,
@@ -108,6 +158,7 @@ impl ProviderProcess {
             expected_protocol,
             timeouts,
             state,
+            stdin: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -117,10 +168,22 @@ impl ProviderProcess {
         params: Value,
         deadline_ms: Option<u64>,
     ) -> Result<IpcResponse, AnimeError> {
-        let rust_timeout_ms = deadline_ms.unwrap_or_else(|| self.timeouts.for_action(action));
-        let rust_timeout_ms = rust_timeout_ms.max(100);
+        let rust_timeout_ms = deadline_ms
+            .unwrap_or_else(|| self.timeouts.for_action(action))
+            .max(100);
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(rust_timeout_ms);
+        let timeout_err = || {
+            AnimeError::new(
+                CATEGORY_TIMEOUT,
+                format!(
+                    "provider {} timed out after {} ms",
+                    self.provider_id, rust_timeout_ms
+                ),
+                true,
+            )
+        };
 
-        let (request_id, rx) = {
+        let (request_id, generation, bytes, rx) = tokio::time::timeout_at(deadline, async {
             let mut state = self.state.lock().await;
             self.ensure_started(&mut state).await?;
 
@@ -140,45 +203,58 @@ impl ProviderProcess {
             let (tx, rx) = oneshot::channel();
             state.pending.insert(request_id.clone(), tx);
 
-            let ipc_request = IpcRequest::new(request_id.clone(), action, params)
-                .with_deadline(deadline_ms.unwrap_or_else(|| self.timeouts.for_action(action)));
+            let ipc_request =
+                IpcRequest::new(request_id.clone(), action, params).with_deadline(rust_timeout_ms);
 
             let mut bytes = serde_json::to_vec(&ipc_request)
                 .map_err(|e| AnimeError::new(CATEGORY_MALFORMED_RESPONSE, e.to_string(), false))?;
             bytes.push(b'\n');
 
-            let write_result = if let Some(stdin) = state.stdin.as_mut() {
-                let write = stdin.write_all(&bytes).await;
-                if write.is_err() {
-                    None
-                } else {
-                    Some(stdin.flush().await)
-                }
-            } else {
-                None
-            };
+            Ok((request_id, state.generation, bytes, rx))
+        })
+        .await
+        .map_err(|_| timeout_err())??;
 
-            if write_result.is_none() || write_result.unwrap().is_err() {
-                state.pending.remove(&request_id);
-                state.status = ProcessStatus::Failed;
-                if let Some(child) = state.child.as_mut() {
-                    let _ = child.kill().await;
-                }
-                state.child = None;
-                state.stdin = None;
-                self.abort_tasks(&mut state);
-                return Err(AnimeError::new(
+        let mut guard = PendingGuard {
+            state: Arc::clone(&self.state),
+            request_id: request_id.clone(),
+            active: true,
+        };
+
+        // Write to stdin without holding `self.state` so stdout/stderr readers never deadlock.
+        let write_result = tokio::time::timeout_at(deadline, async {
+            let mut stdin_guard = self.stdin.lock().await;
+            if let Some(stdin) = stdin_guard.as_mut() {
+                stdin.write_all(&bytes).await.is_ok() && stdin.flush().await.is_ok()
+            } else {
+                false
+            }
+        })
+        .await;
+
+        match write_result {
+            Ok(true) => {}
+            Ok(false) => {
+                let err = AnimeError::new(
                     CATEGORY_PROCESS_EXITED,
                     format!("failed to write to provider {}", self.provider_id),
                     true,
-                ));
+                );
+                guard.active = false;
+                self.teardown_generation(generation, err.clone()).await;
+                return Err(err);
             }
+            Err(_) => {
+                let err = timeout_err();
+                guard.active = false;
+                self.teardown_generation(generation, err.clone()).await;
+                return Err(err);
+            }
+        }
 
-            (request_id, rx)
-        };
-
-        match timeout(Duration::from_millis(rust_timeout_ms), rx).await {
+        match tokio::time::timeout_at(deadline, rx).await {
             Ok(Ok(Ok(response))) => {
+                guard.active = false;
                 if response.protocol_version != self.expected_protocol {
                     return Err(AnimeError::new(
                         CATEGORY_PROTOCOL_VERSION_MISMATCH,
@@ -192,7 +268,7 @@ impl ProviderProcess {
                 if response.success {
                     Ok(response)
                 } else if let Some(err) = response.error {
-                    Err(crate::errors::AnimeError {
+                    Err(AnimeError {
                         category: err.code,
                         message: err.message,
                         retryable: err.retryable,
@@ -208,10 +284,12 @@ impl ProviderProcess {
                     ))
                 }
             }
-            Ok(Ok(Err(err))) => Err(err),
+            Ok(Ok(Err(err))) => {
+                guard.active = false;
+                Err(err)
+            }
             Ok(Err(_)) => {
-                let mut state = self.state.lock().await;
-                state.pending.remove(&request_id);
+                guard.active = false;
                 Err(AnimeError::new(
                     CATEGORY_PROCESS_EXITED,
                     format!(
@@ -222,24 +300,45 @@ impl ProviderProcess {
                 ))
             }
             Err(_) => {
-                let mut state = self.state.lock().await;
-                state.pending.remove(&request_id);
-                if let Some(child) = state.child.as_mut() {
-                    let _ = child.kill().await;
-                }
-                state.child = None;
-                state.stdin = None;
-                state.status = ProcessStatus::Failed;
-                self.abort_tasks(&mut state);
-                Err(AnimeError::new(
-                    CATEGORY_TIMEOUT,
-                    format!(
-                        "provider {} timed out after {} ms",
-                        self.provider_id, rust_timeout_ms
-                    ),
-                    true,
-                ))
+                guard.active = false;
+                let err = timeout_err();
+                self.teardown_generation(generation, err.clone()).await;
+                Err(err)
             }
+        }
+    }
+
+    async fn teardown_generation(&self, expected_gen: u64, err: AnimeError) {
+        let (child, stdout_task, stderr_task, senders) = {
+            let mut st = self.state.lock().await;
+            if st.generation != expected_gen {
+                return;
+            }
+            st.status = ProcessStatus::Failed;
+            let child = st.child.take();
+            let stdout_task = st.stdout_task.take();
+            let stderr_task = st.stderr_task.take();
+            let senders: Vec<_> = st.pending.drain().map(|(_, tx)| tx).collect();
+            (child, stdout_task, stderr_task, senders)
+        };
+
+        {
+            let mut stdin_guard = self.stdin.lock().await;
+            stdin_guard.take();
+        }
+
+        if let Some(mut child) = child {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+        if let Some(handle) = stdout_task {
+            handle.abort();
+        }
+        if let Some(handle) = stderr_task {
+            handle.abort();
+        }
+        for tx in senders {
+            let _ = tx.send(Err(err.clone()));
         }
     }
 
@@ -247,33 +346,56 @@ impl ProviderProcess {
         if let Some(child) = state.child.as_mut() {
             match child.try_wait() {
                 Ok(Some(_)) => {
+                    let exited_err = AnimeError::new(
+                        CATEGORY_PROCESS_EXITED,
+                        format!("provider {} exited unexpectedly", self.provider_id),
+                        true,
+                    );
                     state.child = None;
-                    state.stdin = None;
                     state.status = ProcessStatus::Failed;
                     self.abort_tasks(state);
+                    for (_, tx) in state.pending.drain() {
+                        let _ = tx.send(Err(exited_err.clone()));
+                    }
+                    if let Ok(mut stdin) = self.stdin.try_lock() {
+                        stdin.take();
+                    }
                 }
                 Ok(None) => {
                     if state.status == ProcessStatus::Running || state.status == ProcessStatus::Cold
                     {
+                        if let Some(last) = state.last_start
+                            && last.elapsed() >= HEALTHY_UPTIME_RESET
+                        {
+                            state.restarts = 0;
+                        }
                         state.status = ProcessStatus::Running;
                         return Ok(());
                     }
                 }
                 Err(e) => {
                     state.child = None;
-                    state.stdin = None;
                     state.status = ProcessStatus::Failed;
                     self.abort_tasks(state);
-                    return Err(AnimeError::new(
-                        CATEGORY_PROCESS_EXITED,
-                        e.to_string(),
-                        true,
-                    ));
+                    let err = AnimeError::new(CATEGORY_PROCESS_EXITED, e.to_string(), true);
+                    for (_, tx) in state.pending.drain() {
+                        let _ = tx.send(Err(err.clone()));
+                    }
+                    if let Ok(mut stdin) = self.stdin.try_lock() {
+                        stdin.take();
+                    }
+                    return Err(err);
                 }
             }
         }
 
-        if state.status == ProcessStatus::Failed {
+        let was_failed = state.status == ProcessStatus::Failed;
+        if was_failed {
+            if let Some(last) = state.last_start
+                && last.elapsed() >= HEALTHY_UPTIME_RESET
+            {
+                state.restarts = 0;
+            }
             if state.restarts >= state.max_restarts {
                 return Err(AnimeError::new(
                     CATEGORY_PROCESS_EXITED,
@@ -297,6 +419,7 @@ impl ProviderProcess {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
             .spawn()
             .map_err(|e| {
                 AnimeError::new(
@@ -323,23 +446,30 @@ impl ProviderProcess {
         let stderr = stderr.unwrap();
         let stdin = stdin.unwrap();
 
-        let state_arc = Arc::clone(&self.state);
+        state.generation = state.generation.wrapping_add(1);
+        let generation = state.generation;
+        let weak_state = Arc::downgrade(&self.state);
         let provider_id = self.provider_id.clone();
-        let max_bytes = MAX_IPC_LINE_BYTES;
         let stdout_handle = tokio::spawn(stdout_reader(
-            state_arc.clone(),
+            weak_state.clone(),
+            generation,
             stdout,
-            max_bytes,
+            MAX_IPC_LINE_BYTES,
             provider_id.clone(),
         ));
-        let stderr_handle = tokio::spawn(stderr_reader(state_arc, stderr, provider_id.clone()));
+        let stderr_handle = tokio::spawn(stderr_reader(weak_state, stderr, provider_id));
 
+        {
+            let mut stdin_guard = self.stdin.lock().await;
+            *stdin_guard = Some(stdin);
+        }
         state.child = Some(child);
-        state.stdin = Some(stdin);
         state.stdout_task = Some(stdout_handle);
         state.stderr_task = Some(stderr_handle);
         state.status = ProcessStatus::Running;
-        state.restarts += 1;
+        if was_failed {
+            state.restarts = state.restarts.saturating_add(1);
+        }
         state.last_start = Some(std::time::Instant::now());
         Ok(())
     }
@@ -354,18 +484,21 @@ impl ProviderProcess {
     }
 
     pub async fn shutdown(&self) {
-        let (child, stdin, stdout_task, stderr_task) = {
+        let (child, stdout_task, stderr_task) = {
             let mut state = self.state.lock().await;
             state.status = ProcessStatus::ShuttingDown;
+            state.generation = state.generation.wrapping_add(1);
             let child = state.child.take();
-            let stdin = state.stdin.take();
             let stdout_task = state.stdout_task.take();
             let stderr_task = state.stderr_task.take();
             state.pending.clear();
-            (child, stdin, stdout_task, stderr_task)
+            (child, stdout_task, stderr_task)
         };
 
-        drop(stdin);
+        {
+            let mut stdin_guard = self.stdin.lock().await;
+            stdin_guard.take();
+        }
 
         if let Some(mut child) = child {
             let wait = timeout(
@@ -401,54 +534,80 @@ impl ProviderProcess {
     }
 }
 
+async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<Vec<u8>>> {
+    let mut buf = Vec::new();
+    let mut limited = reader.take((max_bytes + 1) as u64);
+    let read = limited.read_until(b'\n', &mut buf).await?;
+    if read == 0 {
+        return Ok(None);
+    }
+    Ok(Some(buf))
+}
+
 async fn stdout_reader(
-    state: Arc<Mutex<ProcessState>>,
+    state_weak: Weak<Mutex<ProcessState>>,
+    generation: u64,
     stdout: tokio::process::ChildStdout,
     max_bytes: usize,
     provider_id: String,
 ) {
     let mut reader = BufReader::new(stdout);
     loop {
-        let mut line = String::new();
-        match reader.read_line(&mut line).await {
-            Ok(0) => {
-                fail_all_pending(
-                    &state,
-                    AnimeError::new(
-                        CATEGORY_PROCESS_EXITED,
-                        format!("provider {} closed stdout", provider_id),
-                        true,
-                    ),
-                )
-                .await;
-                mark_failed(&state).await;
-                break;
-            }
-            Ok(_) => {
-                if line.len() > max_bytes {
-                    fail_all_pending(
+        match read_bounded_line(&mut reader, max_bytes).await {
+            Ok(None) => {
+                if let Some(state) = state_weak.upgrade() {
+                    fail_generation(
                         &state,
+                        generation,
                         AnimeError::new(
-                            CATEGORY_OVERSIZED_RESPONSE,
-                            format!("provider {} sent an oversized response", provider_id),
-                            false,
+                            CATEGORY_PROCESS_EXITED,
+                            format!("provider {} closed stdout", provider_id),
+                            true,
                         ),
+                        false,
                     )
                     .await;
-                    kill_child(&state).await;
-                    mark_failed(&state).await;
+                }
+                break;
+            }
+            Ok(Some(raw)) => {
+                if raw.len() > max_bytes {
+                    if let Some(state) = state_weak.upgrade() {
+                        fail_generation(
+                            &state,
+                            generation,
+                            AnimeError::new(
+                                CATEGORY_OVERSIZED_RESPONSE,
+                                format!("provider {} sent an oversized response", provider_id),
+                                false,
+                            ),
+                            true,
+                        )
+                        .await;
+                    }
                     break;
                 }
 
+                let line = String::from_utf8_lossy(&raw);
                 let trimmed = line.trim_end_matches(['\n', '\r']).trim();
                 if trimmed.is_empty() {
                     continue;
                 }
 
+                let Some(state) = state_weak.upgrade() else {
+                    break;
+                };
+
                 match serde_json::from_str::<IpcResponse>(trimmed) {
                     Ok(response) => {
                         let sender = {
                             let mut st = state.lock().await;
+                            if st.generation != generation {
+                                break;
+                            }
                             if response.request_id.is_empty() {
                                 None
                             } else {
@@ -469,6 +628,9 @@ async fn stdout_reader(
                         if let Some(id) = request_id {
                             let sender = {
                                 let mut st = state.lock().await;
+                                if st.generation != generation {
+                                    break;
+                                }
                                 st.pending.remove(&id)
                             };
                             if let Some(tx) = sender {
@@ -483,16 +645,19 @@ async fn stdout_reader(
                 }
             }
             Err(e) => {
-                fail_all_pending(
-                    &state,
-                    AnimeError::new(
-                        CATEGORY_PROCESS_EXITED,
-                        format!("provider {} stdout read failed: {}", provider_id, e),
-                        true,
-                    ),
-                )
-                .await;
-                mark_failed(&state).await;
+                if let Some(state) = state_weak.upgrade() {
+                    fail_generation(
+                        &state,
+                        generation,
+                        AnimeError::new(
+                            CATEGORY_PROCESS_EXITED,
+                            format!("provider {} stdout read failed: {}", provider_id, e),
+                            true,
+                        ),
+                        false,
+                    )
+                    .await;
+                }
                 break;
             }
         }
@@ -500,21 +665,27 @@ async fn stdout_reader(
 }
 
 async fn stderr_reader(
-    state: Arc<Mutex<ProcessState>>,
+    state_weak: Weak<Mutex<ProcessState>>,
     stderr: tokio::process::ChildStderr,
     provider_id: String,
 ) {
     let mut reader = BufReader::new(stderr);
-    let mut line = String::new();
     loop {
-        line.clear();
-        match reader.read_line(&mut line).await {
-            Ok(0) => break,
-            Ok(_) => {
-                let trimmed = line.trim_end_matches(['\n', '\r']).to_string();
+        match read_bounded_line(&mut reader, MAX_STDERR_LINE_BYTES).await {
+            Ok(None) | Err(_) => break,
+            Ok(Some(mut raw)) => {
+                if raw.len() > MAX_STDERR_LINE_BYTES {
+                    raw.truncate(MAX_STDERR_LINE_BYTES);
+                }
+                let trimmed = String::from_utf8_lossy(&raw)
+                    .trim_end_matches(['\n', '\r'])
+                    .to_string();
                 if trimmed.is_empty() {
                     continue;
                 }
+                let Some(state) = state_weak.upgrade() else {
+                    break;
+                };
                 let mut st = state.lock().await;
                 st.stderr_tail.push(trimmed.clone());
                 if st.stderr_tail.len() > 50 {
@@ -526,24 +697,32 @@ async fn stderr_reader(
                     eprintln!("[mutsukitube-anime][{}] stderr: {}", provider_id, trimmed);
                 }
             }
-            Err(_) => break,
         }
     }
 }
 
-async fn fail_all_pending(state: &Arc<Mutex<ProcessState>>, err: AnimeError) {
-    let senders: Vec<oneshot::Sender<Result<IpcResponse, AnimeError>>> = {
+async fn fail_generation(
+    state: &Arc<Mutex<ProcessState>>,
+    expected_gen: u64,
+    err: AnimeError,
+    kill: bool,
+) {
+    let (child, senders) = {
         let mut st = state.lock().await;
-        st.pending.drain().map(|(_, tx)| tx).collect()
+        if st.generation != expected_gen {
+            return;
+        }
+        st.status = ProcessStatus::Failed;
+        let child = if kill { st.child.take() } else { None };
+        let senders: Vec<_> = st.pending.drain().map(|(_, tx)| tx).collect();
+        (child, senders)
     };
+    if let Some(mut child) = child {
+        let _ = child.kill().await;
+    }
     for tx in senders {
         let _ = tx.send(Err(err.clone()));
     }
-}
-
-async fn mark_failed(state: &Arc<Mutex<ProcessState>>) {
-    let mut st = state.lock().await;
-    st.status = ProcessStatus::Failed;
 }
 
 pub fn debug_logging_enabled() -> bool {
@@ -556,13 +735,4 @@ pub fn debug_logging_enabled() -> bool {
         || std::env::var("MUTSUKITUBE_DEBUG")
             .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
             .unwrap_or(false)
-}
-
-async fn kill_child(state: &Arc<Mutex<ProcessState>>) {
-    let mut st = state.lock().await;
-    if let Some(child) = st.child.as_mut() {
-        let _ = child.kill().await;
-    }
-    st.child = None;
-    st.stdin = None;
 }

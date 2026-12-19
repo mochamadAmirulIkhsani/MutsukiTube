@@ -72,7 +72,14 @@ impl FallbackPolicy {
             | CATEGORY_ANIME_NOT_FOUND
             | CATEGORY_EPISODE_NOT_FOUND
             | CATEGORY_RATE_LIMITED
-            | CATEGORY_MALFORMED_RESPONSE => FallbackAction::Continue,
+            | CATEGORY_MALFORMED_RESPONSE
+            | CATEGORY_PROCESS_EXITED
+            | CATEGORY_PROCESS_SPAWN_FAILED
+            | CATEGORY_INVALID_EXECUTABLE
+            | CATEGORY_OVERSIZED_RESPONSE
+            | CATEGORY_PROTOCOL_VERSION_MISMATCH
+            | CATEGORY_DISABLED_PROVIDER
+            | CATEGORY_PENDING_LIMIT => FallbackAction::Continue,
             CATEGORY_AUTH_REQUIRED => FallbackAction::Continue,
             CATEGORY_UNSUPPORTED => FallbackAction::Continue,
             _ => FallbackAction::Stop,

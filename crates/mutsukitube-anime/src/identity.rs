@@ -115,6 +115,10 @@ pub fn episodes_match(source: &Episode, target: &Episode) -> bool {
         return false;
     }
 
+    if source_number.is_some() != target_number.is_some() {
+        return false;
+    }
+
     if source_number.is_none() && target_number.is_none() {
         return !source_title.is_empty() && source_title == target_title;
     }
@@ -187,7 +191,7 @@ pub fn normalize_title(value: &str) -> String {
 fn parse_season(title: &str) -> Option<u32> {
     let lower = title.to_lowercase();
     for marker in ["season ", "saison ", "season. ", " s"] {
-        if let Some(pos) = lower.find(marker) {
+        for (pos, _) in lower.match_indices(marker) {
             let rest = &lower[pos + marker.len()..];
             let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
             if !digits.is_empty() {
@@ -301,5 +305,28 @@ mod tests {
             url: "u".into(),
         };
         assert!(!episodes_match(&a, &b));
+    }
+
+    #[test]
+    fn numbered_vs_unnumbered_non_special_rejects() {
+        let a = Episode {
+            provider_id: "a".into(),
+            number: 5,
+            title: "Episode 5".into(),
+            url: "u".into(),
+        };
+        let b = Episode {
+            provider_id: "b".into(),
+            number: 0,
+            title: "Recap".into(),
+            url: "u".into(),
+        };
+        assert!(!episodes_match(&a, &b));
+    }
+
+    #[test]
+    fn parse_season_handles_s_prefix_after_s_word() {
+        assert_eq!(parse_season("Naruto Shippuden S2"), Some(2));
+        assert_eq!(parse_season("Attack on Titan S4"), Some(4));
     }
 }

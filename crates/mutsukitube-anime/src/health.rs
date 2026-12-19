@@ -47,7 +47,10 @@ impl ProviderHealthTracker {
 
     pub fn record_success(&self, provider_id: &str) {
         let mut records = self.records.lock().unwrap();
-        records.remove(provider_id);
+        if let Some(record) = records.get_mut(provider_id) {
+            record.failures = 0;
+            record.cooldown_until = None;
+        }
     }
 
     pub fn record_empty(&self, _provider_id: &str) {
@@ -76,7 +79,11 @@ impl ProviderHealthTracker {
             record.cooldown_until = Some(now + cooldown);
         }
         if error.category == crate::errors::CATEGORY_RATE_LIMITED {
-            record.cooldown_until = Some(now + base_cooldown);
+            let rl_until = now + base_cooldown;
+            record.cooldown_until = Some(match record.cooldown_until {
+                Some(existing) if existing > rl_until => existing,
+                _ => rl_until,
+            });
         }
     }
 
@@ -181,5 +188,40 @@ mod tests {
             tracker.state("p", Instant::now()),
             ProviderHealthState::Disabled
         );
+        // In-flight success must not re-enable a disabled provider.
+        tracker.record_success("p");
+        assert_eq!(
+            tracker.state("p", Instant::now()),
+            ProviderHealthState::Disabled
+        );
+    }
+
+    #[test]
+    fn rate_limit_does_not_shrink_escalated_cooldown() {
+        let tracker = ProviderHealthTracker::new();
+        let now = Instant::now();
+        let net_err = AnimeError::new(crate::errors::CATEGORY_NETWORK_ERROR, "x", true);
+        let rl_err = AnimeError::new(crate::errors::CATEGORY_RATE_LIMITED, "429", true);
+        for _ in 0..4 {
+            tracker.record_failure(
+                "p",
+                &net_err,
+                now,
+                3,
+                Duration::from_secs(30),
+                Duration::from_secs(300),
+            );
+        }
+        let before = tracker.cooldown_until("p").unwrap();
+        tracker.record_failure(
+            "p",
+            &rl_err,
+            now,
+            3,
+            Duration::from_secs(30),
+            Duration::from_secs(300),
+        );
+        let after = tracker.cooldown_until("p").unwrap();
+        assert!(after >= before);
     }
 }
