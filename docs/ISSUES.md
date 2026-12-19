@@ -24,7 +24,7 @@ This document catalogs bugs and edge cases discovered in MutsukiTube, along with
 | **ISSUE-10** | **LOW** | Desktop / Player | Unknown/zero duration causes live streams to overflow Slider maximum (1.0) | **RESOLVED** | Disables seek slider when duration <= 0 |
 | **ISSUE-11** | **LOW** | YouTube / Models | Duration parser fails on strings with leading/trailing whitespace | **RESOLVED** | `crates/mutsukitube-youtube/tests/issue_simulations.rs::verify_issue_11_duration_parser_whitespace_trimmed` |
 | **ISSUE-12** | **MEDIUM** | Anime / Ordering | Unnumbered "Prologue" (Episode 0) sorted to end instead of beginning | **RESOLVED** | `crates/mutsukitube-anime/tests/issue_simulations.rs::verify_issue_12_prologue_episode_zero_sorted_before_episode_one` |
-| **ISSUE-13** | **HIGH** | Player / Timeline | Episode switch stale duration leak | **DEFERRED** | Documented in `docs/agent-handoff/anime-phase5-5-2/STATE.md` |
+| **ISSUE-13** | **HIGH** | Player / Timeline | Episode switch stale duration leak | **RESOLVED** | `apps/desktop/src/issue_simulations.rs::verify_issue_13_episode_switch_ignores_stale_events_and_duration` |
 
 ---
 
@@ -107,3 +107,13 @@ This document catalogs bugs and edge cases discovered in MutsukiTube, along with
 - **Fix**:
   In `crates/mutsukitube-anime/src/ordering.rs`, added `"prologue"` recognition in `parse_episode_number`, assigning it order key `0.0` so it sorts before Episode 1.
 - **Verification**: `verify_issue_12_prologue_episode_zero_sorted_before_episode_one` passes.
+
+---
+
+### ISSUE-13: Episode Switch Stale Duration Leak (HIGH - RESOLVED)
+- **Fix**:
+  1. In `crates/mutsukitube-embedded-player/src/lib.rs`, captured `playlist_entry_id` from `loadfile replace` via `command_ret` and propagated `StartFile`, `Redirect`, and `playlist_entry_id` on `EmbeddedPlaybackEvent`.
+  2. In `apps/desktop/src/player_controller/mod.rs`, gated `media_loaded`, `EndOfFile`, `Stopped`, and `Error` on the expected `playlist_entry_id` (tracking `Redirect` chains) and required a matching `StartFile` before `FileLoaded` unlocks the timeline.
+  3. In `apps/desktop/src/main.rs`, computed `transition_pending` before polling the timeline so queued switches return an empty `TimelineSnapshot`, clear `timeline_seek_active`, and `flush_anime_progress` reads from `controller.timeline()` instead of raw libmpv properties.
+  4. In `apps/desktop/src/handlers/player_controls.rs`, `anime.rs`, and `player.rs`, switched seek validation to `controller.timeline()` and reset `playback_duration` / `timeline_seek_active` on replay and load initiation.
+- **Verification**: `verify_issue_13_episode_switch_ignores_stale_events_and_duration` passes.

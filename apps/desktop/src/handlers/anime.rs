@@ -847,6 +847,12 @@ fn register_play_windows(
         session_ref.pending_anime_resume = resume.map(|seconds| seconds as f64);
 
         if let Some(ui) = weak_for_ready.upgrade() {
+            ui.set_playback_position(0.0);
+            ui.set_playback_duration(0.0);
+            ui.set_timeline_seek_active(false);
+            ui.set_player_paused(true);
+            ui.set_playback_state("loading".into());
+
             // Remember the anime origin so Back returns to Anime Details.
             let watch_identity = context_for_ready
                 .state
@@ -981,6 +987,7 @@ fn spawn_playback(
                 ui.set_selected_video_channel("Anime".into());
                 ui.set_playback_position(0.0);
                 ui.set_playback_duration(0.0);
+                ui.set_timeline_seek_active(false);
                 ui.set_player_paused(true);
                 ui.set_playback_state("loading".into());
                 ui.set_anime_status_text("".into());

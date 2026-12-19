@@ -435,4 +435,110 @@ UCsBjURrPoezykLs9EqgamOA,http://www.youtube.com/channel/UCsBjURrPoezykLs9EqgamOA
         assert_eq!(end_index, 50);
         assert_eq!(count_on_page, 2);
     }
+
+    // =========================================================================
+    // ISSUE-13 VERIFICATION: Episode Switch Ignores Stale Events & Duration
+    // =========================================================================
+    #[test]
+    fn verify_issue_13_episode_switch_ignores_stale_events_and_duration() {
+        use mutsukitube_embedded_player::EmbeddedPlaybackEvent;
+
+        let mut controller = EmbeddedPlayerController::new();
+
+        // Episode 1 starts and finishes loading (duration would now be exposed).
+        controller.begin_simulated_load("https://example.com/ep1.mp4", Some(1));
+        controller.apply_events(
+            &[
+                EmbeddedPlaybackEvent::StartFile {
+                    playlist_entry_id: 1,
+                },
+                EmbeddedPlaybackEvent::FileLoaded,
+            ],
+            Some(false),
+        );
+        assert!(controller.media_loaded());
+        assert_eq!(controller.playback_state(), PlaybackState::Playing);
+
+        // Switch to Episode 2 (entry id 2).
+        controller.begin_simulated_load("https://example.com/ep2.mp4", Some(2));
+        assert!(!controller.media_loaded());
+        assert!(!controller.timeline().has_duration);
+
+        // 1. Late FileLoaded before StartFile(2) must NOT unlock media_loaded.
+        controller.apply_events(&[EmbeddedPlaybackEvent::FileLoaded], Some(false));
+        assert!(!controller.media_loaded());
+        assert_eq!(controller.playback_state(), PlaybackState::Loading);
+
+        // 2. Stale events belonging to Episode 1 must NOT unlock or alter Loading.
+        controller.apply_events(
+            &[
+                EmbeddedPlaybackEvent::StartFile {
+                    playlist_entry_id: 1,
+                },
+                EmbeddedPlaybackEvent::FileLoaded,
+                EmbeddedPlaybackEvent::Stopped {
+                    playlist_entry_id: 1,
+                },
+                EmbeddedPlaybackEvent::Error {
+                    playlist_entry_id: 1,
+                },
+            ],
+            Some(false),
+        );
+        assert!(!controller.media_loaded());
+        assert_eq!(controller.playback_state(), PlaybackState::Loading);
+
+        // 3. Redirect chain (2 -> 3) must wait for StartFile(3) + FileLoaded.
+        controller.apply_events(
+            &[
+                EmbeddedPlaybackEvent::Redirect {
+                    playlist_entry_id: 2,
+                    insert_id: 3,
+                },
+                EmbeddedPlaybackEvent::StartFile {
+                    playlist_entry_id: 3,
+                },
+            ],
+            Some(false),
+        );
+        assert!(!controller.media_loaded());
+        assert_eq!(controller.playback_state(), PlaybackState::Loading);
+
+        controller.apply_events(&[EmbeddedPlaybackEvent::FileLoaded], Some(false));
+        assert!(controller.media_loaded());
+        assert_eq!(controller.playback_state(), PlaybackState::Playing);
+
+        // 4. Matching Stopped clears media_loaded.
+        controller.apply_events(
+            &[EmbeddedPlaybackEvent::Stopped {
+                playlist_entry_id: 3,
+            }],
+            Some(true),
+        );
+        assert!(!controller.media_loaded());
+        assert_eq!(controller.playback_state(), PlaybackState::Stopped);
+
+        // Reload and verify matching Error clears media_loaded.
+        controller.begin_simulated_load("https://example.com/ep3.mp4", Some(4));
+        controller.apply_events(
+            &[
+                EmbeddedPlaybackEvent::StartFile {
+                    playlist_entry_id: 4,
+                },
+                EmbeddedPlaybackEvent::FileLoaded,
+            ],
+            Some(false),
+        );
+        assert!(controller.media_loaded());
+
+        let recovery = controller.apply_events(
+            &[EmbeddedPlaybackEvent::Error {
+                playlist_entry_id: 4,
+            }],
+            Some(true),
+        );
+        assert!(!controller.media_loaded());
+        assert_eq!(controller.playback_state(), PlaybackState::Error);
+        assert!(recovery);
+    }
 }

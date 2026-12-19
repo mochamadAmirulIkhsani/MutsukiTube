@@ -26,6 +26,8 @@ pub fn register(ui: &AppWindow, session: Rc<RefCell<NativeVideoSession>>) {
                             ui.set_playback_state("loading".into());
                             ui.set_player_paused(false);
                             ui.set_playback_position(0.0);
+                            ui.set_playback_duration(0.0);
+                            ui.set_timeline_seek_active(false);
                         }
 
                         println!("[MutsukiTube] Playback resumed from stopped/finished state");
@@ -100,15 +102,17 @@ pub fn register(ui: &AppWindow, session: Rc<RefCell<NativeVideoSession>>) {
                 return;
             }
 
-            let duration = session.borrow().controller.duration().unwrap_or(0.0);
+            let timeline = session.borrow().controller.timeline();
 
-            if !duration.is_finite() || duration <= 0.0 {
-                eprintln!("[MutsukiTube] Cannot seek: invalid duration");
+            if !timeline.has_duration {
+                eprintln!("[MutsukiTube] Cannot seek: media not loaded or invalid duration");
                 if let Some(ui) = weak.upgrade() {
                     ui.set_timeline_seek_active(false);
                 }
                 return;
             }
+
+            let duration = timeline.duration;
 
             let target = seconds.clamp(0.0, duration);
 
@@ -221,6 +225,8 @@ pub fn register(ui: &AppWindow, session: Rc<RefCell<NativeVideoSession>>) {
                     ui.set_playback_state("loading".into());
                     ui.set_player_paused(false);
                     ui.set_playback_position(0.0);
+                    ui.set_playback_duration(0.0);
+                    ui.set_timeline_seek_active(false);
 
                     println!("[MutsukiTube] Replay requested");
                 }

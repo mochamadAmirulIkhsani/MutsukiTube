@@ -609,7 +609,13 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                 }
 
-                if session.pending_video_id.is_some() {
+                // A media switch is queued but not yet applied: the player is
+                // still on the outgoing episode, so neither timeline nor
+                // progress/resume may be read or attributed to it.
+                let transition_pending =
+                    session.pending_anime_source.is_some() || session.pending_video_id.is_some();
+
+                if transition_pending {
                     video_loading.set(true);
                 } else if video_loading.get() {
                     match playback_state.as_str() {
@@ -633,9 +639,13 @@ fn main() -> Result<(), slint::PlatformError> {
                 if ready {
                     // Only the currently loaded media's own timeline reaches the
                     // UI. `timeline()` returns empty values while the next file
-                    // loads, so a previous episode's duration/position cannot
-                    // leak onto the incoming episode's slider.
-                    let timeline = session.controller.timeline();
+                    // loads or a switch is queued, so a previous episode's
+                    // duration/position cannot leak onto the incoming episode's slider.
+                    let timeline = if transition_pending {
+                        crate::player_controller::TimelineSnapshot::default()
+                    } else {
+                        session.controller.timeline()
+                    };
 
                     let position = timeline.position;
 
@@ -655,7 +665,11 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
 
                     // Never yank the thumb while the user is dragging the slider (auto-clears after 1.6s).
-                    if ui.get_timeline_seek_active() {
+                    if transition_pending {
+                        ui.set_timeline_seek_active(false);
+                        seeking_ticks.set(0);
+                        ui.set_playback_position(0.0);
+                    } else if ui.get_timeline_seek_active() {
                         let ticks = seeking_ticks.get() + 1;
                         if ticks > 8 {
                             ui.set_timeline_seek_active(false);
@@ -669,12 +683,6 @@ fn main() -> Result<(), slint::PlatformError> {
 
                         ui.set_playback_position(position as f32);
                     }
-
-                    // A media switch is queued but not yet applied: the player is
-                    // still on the outgoing episode, so neither resume nor
-                    // progress may be attributed to it.
-                    let transition_pending = session.pending_anime_source.is_some()
-                        || session.pending_video_id.is_some();
 
                     if (is_watch || pip_active)
                         && playback_state == "playing"
@@ -757,10 +765,13 @@ fn main() -> Result<(), slint::PlatformError> {
                 // alone: a just-requested episode may still be resolving its
                 // stream and will consume it when the media actually loads.
                 if ready && !is_watch && !pip_active {
-                    let position = session.controller.position().unwrap_or(0.0);
-                    let duration = session.controller.duration().unwrap_or(0.0);
+                    let outgoing_timeline = session.controller.timeline();
 
-                    flush_anime_progress(&state_for_timer, position, duration);
+                    flush_anime_progress(
+                        &state_for_timer,
+                        outgoing_timeline.position,
+                        outgoing_timeline.duration,
+                    );
 
                     if let Ok(mut st) = state_for_timer.lock() {
                         st.anime_now_playing = None;
@@ -923,10 +934,11 @@ fn main() -> Result<(), slint::PlatformError> {
                     // Persist the outgoing episode (if any) before the new media
                     // replaces it, then promote the resolved episode to the
                     // durable "now playing" identity.
+                    let outgoing_timeline = session.controller.timeline();
                     flush_anime_progress(
                         &state_for_timer,
-                        session.controller.position().unwrap_or(0.0),
-                        session.controller.duration().unwrap_or(0.0),
+                        outgoing_timeline.position,
+                        outgoing_timeline.duration,
                     );
 
                     if let Ok(mut st) = state_for_timer.lock() {
@@ -938,6 +950,8 @@ fn main() -> Result<(), slint::PlatformError> {
                     ui.set_playback_state("loading".into());
                     ui.set_playback_position(0.0);
                     ui.set_playback_duration(0.0);
+                    ui.set_timeline_seek_active(false);
+                    seeking_ticks.set(0);
                     ui.set_player_paused(true);
 
                     match session.controller.load_media(&source, &headers) {
@@ -965,10 +979,11 @@ fn main() -> Result<(), slint::PlatformError> {
                     // player's media, so stop attributing timeline/progress to
                     // it. `anime_pending_*` are intentionally left for the next
                     // resolved anime load to overwrite/consume.
+                    let outgoing_timeline = session.controller.timeline();
                     flush_anime_progress(
                         &state_for_timer,
-                        session.controller.position().unwrap_or(0.0),
-                        session.controller.duration().unwrap_or(0.0),
+                        outgoing_timeline.position,
+                        outgoing_timeline.duration,
                     );
 
                     if let Ok(mut st) = state_for_timer.lock() {
@@ -980,6 +995,8 @@ fn main() -> Result<(), slint::PlatformError> {
                     ui.set_playback_state("loading".into());
                     ui.set_playback_position(0.0);
                     ui.set_playback_duration(0.0);
+                    ui.set_timeline_seek_active(false);
+                    seeking_ticks.set(0);
                     ui.set_player_paused(true);
 
                     let url = format!("https://www.youtube.com/watch?v={video_id}");

@@ -84,6 +84,7 @@ fn register_open_video(
 
         ui.set_playback_position(0.0);
         ui.set_playback_duration(0.0);
+        ui.set_timeline_seek_active(false);
         ui.set_player_paused(true);
         ui.set_playback_state("loading".into());
 

@@ -1,4 +1,4 @@
-use rsmpv::{EndFileReason, Event, Mpv};
+use rsmpv::{EndFileReason, Event, Mpv, Node};
 
 pub struct EmbeddedMpvPlayer {
     mpv: Mpv,
@@ -6,10 +6,35 @@ pub struct EmbeddedMpvPlayer {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmbeddedPlaybackEvent {
+    StartFile {
+        playlist_entry_id: i64,
+    },
     FileLoaded,
-    EndOfFile,
-    Stopped,
-    Error,
+    EndOfFile {
+        playlist_entry_id: i64,
+    },
+    Stopped {
+        playlist_entry_id: i64,
+    },
+    Redirect {
+        playlist_entry_id: i64,
+        insert_id: i64,
+    },
+    Error {
+        playlist_entry_id: i64,
+    },
+}
+
+fn extract_playlist_entry_id(node: &Node) -> Option<i64> {
+    let Node::Map(entries) = node else {
+        return None;
+    };
+    entries
+        .iter()
+        .find_map(|(key, value)| match (key.as_str(), value) {
+            ("playlist_entry_id", Node::Int64(id)) if *id > 0 => Some(*id),
+            _ => None,
+        })
 }
 
 impl EmbeddedMpvPlayer {
@@ -33,33 +58,38 @@ impl EmbeddedMpvPlayer {
         Ok(Self { mpv })
     }
 
-    pub fn load(&self, url: &str) -> Result<(), String> {
+    pub fn load(&self, url: &str) -> Result<Option<i64>, String> {
         self.load_with_headers(url, &[])
     }
 
-    pub fn load_with_headers(&self, url: &str, headers: &[(String, String)]) -> Result<(), String> {
-        if headers.is_empty() {
-            return self
-                .mpv
-                .command(&["loadfile", url, "replace"])
-                .map_err(|error| error.to_string());
-        }
+    pub fn load_with_headers(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+    ) -> Result<Option<i64>, String> {
+        let node = if headers.is_empty() {
+            self.mpv
+                .command_ret(&["loadfile", url, "replace"])
+                .map_err(|error| error.to_string())?
+        } else {
+            let header_fields = headers
+                .iter()
+                .map(|(key, value)| format!("{key}: {value}"))
+                .collect::<Vec<_>>()
+                .join(",");
 
-        let header_fields = headers
-            .iter()
-            .map(|(key, value)| format!("{key}: {value}"))
-            .collect::<Vec<_>>()
-            .join(",");
+            self.mpv
+                .command_ret(&[
+                    "loadfile",
+                    url,
+                    "replace",
+                    "-1",
+                    &format!("http-header-fields={header_fields}"),
+                ])
+                .map_err(|error| error.to_string())?
+        };
 
-        self.mpv
-            .command(&[
-                "loadfile",
-                url,
-                "replace",
-                "-1",
-                &format!("http-header-fields={header_fields}"),
-            ])
-            .map_err(|error| error.to_string())
+        Ok(extract_playlist_entry_id(&node))
     }
 
     pub fn play(&self) -> Result<(), String> {
@@ -168,21 +198,37 @@ impl EmbeddedMpvPlayer {
 
         while let Some(event) = self.mpv.poll_event() {
             match event {
+                Event::StartFile { playlist_entry_id } => {
+                    events.push(EmbeddedPlaybackEvent::StartFile { playlist_entry_id });
+                }
+
                 Event::FileLoaded => {
                     events.push(EmbeddedPlaybackEvent::FileLoaded);
                 }
 
-                Event::EndFile { reason, .. } => match reason {
+                Event::EndFile {
+                    reason,
+                    playlist_entry_id,
+                    playlist_insert_id,
+                    ..
+                } => match reason {
                     EndFileReason::Eof => {
-                        events.push(EmbeddedPlaybackEvent::EndOfFile);
+                        events.push(EmbeddedPlaybackEvent::EndOfFile { playlist_entry_id });
                     }
 
                     EndFileReason::Stop => {
-                        events.push(EmbeddedPlaybackEvent::Stopped);
+                        events.push(EmbeddedPlaybackEvent::Stopped { playlist_entry_id });
+                    }
+
+                    EndFileReason::Redirect => {
+                        events.push(EmbeddedPlaybackEvent::Redirect {
+                            playlist_entry_id,
+                            insert_id: playlist_insert_id,
+                        });
                     }
 
                     EndFileReason::Error => {
-                        events.push(EmbeddedPlaybackEvent::Error);
+                        events.push(EmbeddedPlaybackEvent::Error { playlist_entry_id });
 
                         eprintln!("[MutsukiTube] libmpv failed while loading or playing media");
                     }
@@ -217,6 +263,20 @@ mod tests {
                 &[("Referer".to_string(), "https://example.com/".to_string())],
             )
             .unwrap();
+    }
+
+    #[test]
+    fn extract_playlist_entry_id_validates_shape_and_sign() {
+        let valid = Node::Map(vec![("playlist_entry_id".to_string(), Node::Int64(42))]);
+        assert_eq!(extract_playlist_entry_id(&valid), Some(42));
+
+        let zero = Node::Map(vec![("playlist_entry_id".to_string(), Node::Int64(0))]);
+        assert_eq!(extract_playlist_entry_id(&zero), None);
+
+        let negative = Node::Map(vec![("playlist_entry_id".to_string(), Node::Int64(-3))]);
+        assert_eq!(extract_playlist_entry_id(&negative), None);
+
+        assert_eq!(extract_playlist_entry_id(&Node::None), None);
     }
 
     #[test]

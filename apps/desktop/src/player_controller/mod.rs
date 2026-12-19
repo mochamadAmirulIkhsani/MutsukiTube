@@ -43,6 +43,13 @@ pub struct EmbeddedPlayerController {
     /// `load_media` so the previous file's libmpv properties cannot leak into
     /// the new media's timeline.
     media_loaded: bool,
+    /// Playlist entry id returned by `loadfile replace` for the current load.
+    expected_entry_id: Option<i64>,
+    /// Playlist entry id observed in the matching `StartFile` event.
+    active_entry_id: Option<i64>,
+    /// True after `load_media` until a matching `StartFile` arrives, preventing
+    /// outgoing `FileLoaded`/`Stopped`/`EndOfFile` events from unlocking the timeline.
+    awaiting_start_file: bool,
     /// Monotonic media-load counter. Increments on every `load_media`; used to
     /// reason about which load asynchronous events belong to.
     generation: u64,
@@ -64,6 +71,9 @@ impl EmbeddedPlayerController {
             last_failed_source: None,
             reloading_for_recovery: false,
             media_loaded: false,
+            expected_entry_id: None,
+            active_entry_id: None,
+            awaiting_start_file: false,
             generation: 0,
             pip_enabled: false,
         }
@@ -160,16 +170,24 @@ impl EmbeddedPlayerController {
 
         // New media session: drop any events still queued for the outgoing file
         // (e.g. a late `FileLoaded`) and mark the timeline empty until the
-        // incoming file reports its own metadata.
+        // incoming file starts and reports its own metadata.
         self.generation = self.generation.wrapping_add(1);
         self.media_loaded = false;
+        self.awaiting_start_file = true;
+        self.active_entry_id = None;
+        self.expected_entry_id = None;
         player.drain_events();
 
-        if let Err(error) = player.load_with_headers(source, headers) {
-            self.playback_state = PlaybackState::Error;
-            return Err(error);
-        }
+        let entry_id = match player.load_with_headers(source, headers) {
+            Ok(id) => id,
+            Err(error) => {
+                self.playback_state = PlaybackState::Error;
+                self.awaiting_start_file = false;
+                return Err(error);
+            }
+        };
 
+        self.expected_entry_id = entry_id;
         self.current_source = Some(source.to_string());
         self.current_headers = headers.to_vec();
 
@@ -210,6 +228,9 @@ impl EmbeddedPlayerController {
 
         self.playback_state = PlaybackState::Stopped;
         self.media_loaded = false;
+        self.awaiting_start_file = false;
+        self.expected_entry_id = None;
+        self.active_entry_id = None;
 
         Ok(())
     }
@@ -283,19 +304,71 @@ impl EmbeddedPlayerController {
         }
     }
 
-    pub fn poll_events(&mut self) {
-        let Some(player) = self.player.as_ref() else {
-            return;
-        };
+    fn matches_expected(&self, entry_id: i64) -> bool {
+        match self.expected_entry_id {
+            Some(expected) if entry_id > 0 => entry_id == expected,
+            Some(_) => false,
+            None => true,
+        }
+    }
 
-        let events = player.poll_events();
+    #[cfg(test)]
+    pub(crate) fn begin_simulated_load(&mut self, source: &str, expected_entry_id: Option<i64>) {
+        self.current_source = Some(source.to_string());
+        self.playback_state = PlaybackState::Loading;
+        self.generation = self.generation.wrapping_add(1);
+        self.media_loaded = false;
+        self.awaiting_start_file = true;
+        self.active_entry_id = None;
+        self.expected_entry_id = expected_entry_id;
+    }
 
+    pub(crate) fn apply_events(
+        &mut self,
+        events: &[EmbeddedPlaybackEvent],
+        is_paused: Option<bool>,
+    ) -> bool {
         let mut recovery_needed = false;
 
         for event in events {
-            match event {
+            match *event {
+                EmbeddedPlaybackEvent::StartFile { playlist_entry_id } => {
+                    self.media_loaded = false;
+
+                    if self.matches_expected(playlist_entry_id) {
+                        self.awaiting_start_file = false;
+                        self.active_entry_id = (playlist_entry_id > 0).then_some(playlist_entry_id);
+
+                        if self.current_source.is_some() {
+                            self.playback_state = PlaybackState::Loading;
+                        }
+                    } else {
+                        self.awaiting_start_file = true;
+                        self.active_entry_id = None;
+                    }
+                }
+
+                EmbeddedPlaybackEvent::Redirect {
+                    playlist_entry_id,
+                    insert_id,
+                } => {
+                    self.media_loaded = false;
+
+                    if self.matches_expected(playlist_entry_id) && insert_id > 0 {
+                        self.expected_entry_id = Some(insert_id);
+                        self.awaiting_start_file = true;
+                        self.active_entry_id = None;
+                    }
+                }
+
                 EmbeddedPlaybackEvent::FileLoaded => {
-                    if self.current_source.is_none() {
+                    if self.current_source.is_none() || self.awaiting_start_file {
+                        continue;
+                    }
+
+                    if self.expected_entry_id.is_some()
+                        && self.active_entry_id != self.expected_entry_id
+                    {
                         continue;
                     }
 
@@ -305,7 +378,7 @@ impl EmbeddedPlayerController {
                     // The incoming file's own metadata is now authoritative.
                     self.media_loaded = true;
 
-                    let paused = player.is_paused().unwrap_or(false);
+                    let paused = is_paused.unwrap_or(false);
 
                     self.playback_state = if paused {
                         PlaybackState::Paused
@@ -319,7 +392,11 @@ impl EmbeddedPlayerController {
                     );
                 }
 
-                EmbeddedPlaybackEvent::EndOfFile => {
+                EmbeddedPlaybackEvent::EndOfFile { playlist_entry_id } => {
+                    if self.awaiting_start_file || !self.matches_expected(playlist_entry_id) {
+                        continue;
+                    }
+
                     if self.current_source.is_some()
                         && !matches!(
                             self.playback_state,
@@ -332,7 +409,16 @@ impl EmbeddedPlayerController {
                     }
                 }
 
-                EmbeddedPlaybackEvent::Stopped => {
+                EmbeddedPlaybackEvent::Stopped { playlist_entry_id } => {
+                    if self.awaiting_start_file
+                        || (self.expected_entry_id.is_some()
+                            && !self.matches_expected(playlist_entry_id))
+                    {
+                        continue;
+                    }
+
+                    self.media_loaded = false;
+
                     if !matches!(
                         self.playback_state,
                         PlaybackState::Loading | PlaybackState::Finished | PlaybackState::Error
@@ -341,7 +427,13 @@ impl EmbeddedPlayerController {
                     }
                 }
 
-                EmbeddedPlaybackEvent::Error => {
+                EmbeddedPlaybackEvent::Error { playlist_entry_id } => {
+                    if self.expected_entry_id.is_some() && !self.matches_expected(playlist_entry_id)
+                    {
+                        continue;
+                    }
+
+                    self.media_loaded = false;
                     self.playback_state = PlaybackState::Error;
 
                     eprintln!("[MutsukiTube] Playback error event");
@@ -354,6 +446,20 @@ impl EmbeddedPlayerController {
                 }
             }
         }
+
+        recovery_needed
+    }
+
+    pub fn poll_events(&mut self) {
+        let (events, paused) = {
+            let Some(player) = self.player.as_ref() else {
+                return;
+            };
+
+            (player.poll_events(), player.is_paused().ok())
+        };
+
+        let recovery_needed = self.apply_events(&events, paused);
 
         if recovery_needed {
             self.recovery_attempts += 1;
@@ -413,6 +519,9 @@ impl EmbeddedPlayerController {
         self.last_failed_source = None;
         self.reloading_for_recovery = false;
         self.media_loaded = false;
+        self.awaiting_start_file = false;
+        self.expected_entry_id = None;
+        self.active_entry_id = None;
         self.generation = 0;
     }
 }
