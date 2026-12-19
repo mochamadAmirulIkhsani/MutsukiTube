@@ -133,6 +133,14 @@ pub struct SearchFallbackOutcome {
 }
 
 #[derive(Debug, Clone)]
+pub struct EpisodesFallbackOutcome {
+    pub anime: crate::models::Anime,
+    pub episodes: Vec<crate::models::Episode>,
+    pub provider_id: String,
+    pub attempts: Vec<ProviderAttempt>,
+}
+
+#[derive(Debug, Clone)]
 pub struct StreamFallbackOutcome {
     pub stream: crate::models::StreamInfo,
     pub provider_id: String,

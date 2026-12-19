@@ -459,6 +459,7 @@ fn register_search(ui: &AppWindow, context: &AppContext) {
                     }
                     Err(error) => {
                         drop(app_state);
+                        eprintln!("[MutsukiTube] Anime search failed: {error}");
                         ui.set_anime_status_kind("error".into());
                         ui.set_anime_status_text(format!("Anime search failed: {error}").into());
                     }
@@ -542,15 +543,15 @@ fn register_select(ui: &AppWindow, context: &AppContext) {
         let poster_url = anime.thumbnail_url.clone();
 
         handle.spawn(async move {
-            let episodes_result = manager.episodes(&provider_id, &anime.url).await;
+            let episodes_result = manager.episodes_with_fallback(&anime).await;
 
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 let Ok(mut app_state) = state.lock() else {
                     return;
                 };
 
-                let key = storage::anime_key(&provider_id, &anime.url);
-                if app_state.anime_selected_key != key {
+                let original_key = storage::anime_key(&provider_id, &anime.url);
+                if app_state.anime_selected_key != original_key {
                     return;
                 }
 
@@ -582,7 +583,7 @@ fn register_select(ui: &AppWindow, context: &AppContext) {
                 // search, without a prior home refresh.
                 if let Some(record) = resume {
                     app_state.anime_resume.insert(
-                        storage::anime_key(&provider_id, &anime.url),
+                        original_key.clone(),
                         (record.episode_number, record.position_secs),
                     );
                 }
@@ -593,12 +594,41 @@ fn register_select(ui: &AppWindow, context: &AppContext) {
                     -1
                 };
 
-                match episodes_result {
-                    Ok(episodes) => {
-                        let items =
-                            build_episode_items(&episodes, &progress, selected_number, None);
+                let mut resolved_source = (provider_id.clone(), anime.url.clone());
 
-                        app_state.anime_episodes = episodes;
+                match episodes_result {
+                    Ok(outcome) => {
+                        let used_backup = outcome.provider_id != provider_id;
+                        if used_backup {
+                            println!(
+                                "[MutsukiTube] Episodes fallback: {} -> {} ({} episodes)",
+                                provider_id,
+                                outcome.provider_id,
+                                outcome.episodes.len()
+                            );
+                            app_state.selected_anime = Some(outcome.anime.clone());
+                            resolved_source =
+                                (outcome.provider_id.clone(), outcome.anime.url.clone());
+                            ui.set_anime_status_kind("info".into());
+                            ui.set_anime_status_text(
+                                format!(
+                                    "Loaded via {} ({} unavailable)",
+                                    outcome.provider_id, provider_id
+                                )
+                                .into(),
+                            );
+                        } else {
+                            ui.set_anime_status_text("".into());
+                        }
+
+                        let items = build_episode_items(
+                            &outcome.episodes,
+                            &progress,
+                            selected_number,
+                            None,
+                        );
+
+                        app_state.anime_episodes = outcome.episodes;
                         app_state.anime_selected_episode_number = selected_number;
 
                         if selected_number >= 0 {
@@ -631,14 +661,17 @@ fn register_select(ui: &AppWindow, context: &AppContext) {
                         );
                     }
                     Err(error) => {
+                        eprintln!("[MutsukiTube] Episodes failed ({provider_id}): {error}");
                         ui.set_anime_status_kind("error".into());
                         ui.set_anime_status_text(format!("Episodes failed: {error}").into());
                     }
                 }
 
-                ui.set_anime_detail_favorite(
-                    storage::is_anime_favorite(&provider_id, &anime.url).unwrap_or(false),
-                );
+                let is_fav = storage::is_anime_favorite(&provider_id, &anime.url).unwrap_or(false)
+                    || (resolved_source.0 != provider_id
+                        && storage::is_anime_favorite(&resolved_source.0, &resolved_source.1)
+                            .unwrap_or(false));
+                ui.set_anime_detail_favorite(is_fav);
 
                 drop(app_state);
 
@@ -646,7 +679,7 @@ fn register_select(ui: &AppWindow, context: &AppContext) {
                     let weak = ui.as_weak();
                     let handle = poster_handle.clone();
                     let state = state.clone();
-                    let expected_key = key.clone();
+                    let expected_key = original_key.clone();
 
                     handle.spawn(async move {
                         let Some(bytes) = crate::thumbnail::download_thumbnail(&url).await else {
@@ -730,10 +763,16 @@ fn register_select_episode(ui: &AppWindow, context: &AppContext) {
         let selected_ep = episode.number;
 
         handle.spawn(async move {
-            let heights = manager
-                .heights(&anime.provider_id, &episode.url)
-                .await
-                .unwrap_or_default();
+            let heights = match manager.heights(&anime.provider_id, &episode.url).await {
+                Ok(heights) => heights,
+                Err(error) => {
+                    eprintln!(
+                        "[MutsukiTube] Heights failed ({}): {error}",
+                        anime.provider_id
+                    );
+                    Vec::new()
+                }
+            };
 
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 let Ok(mut app_state) = state.lock() else {
@@ -973,10 +1012,23 @@ fn spawn_playback(
     let handle = context.handle.clone();
 
     handle.spawn(async move {
+        let mut anime = anime;
         let episodes = if episodes.is_empty() {
-            match manager.episodes(&anime.provider_id, &anime.url).await {
-                Ok(episodes) => episodes,
+            match manager.episodes_with_fallback(&anime).await {
+                Ok(outcome) => {
+                    if outcome.provider_id != anime.provider_id {
+                        println!(
+                            "[MutsukiTube] Playback episodes fallback: {} -> {} ({} episodes)",
+                            anime.provider_id,
+                            outcome.provider_id,
+                            outcome.episodes.len()
+                        );
+                        anime = outcome.anime;
+                    }
+                    outcome.episodes
+                }
                 Err(error) => {
+                    eprintln!("[MutsukiTube] Playback failed: {error}");
                     let _ = weak.upgrade_in_event_loop(move |ui| {
                         ui.set_anime_status_kind("error".into());
                         ui.set_anime_status_text(format!("Playback failed: {error}").into());
@@ -1061,6 +1113,7 @@ fn spawn_playback(
                     ui.invoke_anime_play_ready(stream.url.into(), "".into());
                 }
                 Err(error) => {
+                    eprintln!("[MutsukiTube] Playback failed: {error}");
                     ui.set_anime_status_kind("error".into());
                     ui.set_anime_status_text(format!("Playback failed: {error}").into());
                 }

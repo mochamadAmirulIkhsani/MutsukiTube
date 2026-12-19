@@ -12,7 +12,10 @@ pub mod registry;
 
 pub use cache::BoundedCache;
 pub use errors::{AnimeError, ErrorCategory, *};
-pub use fallback::{FallbackPolicy, ProviderAttempt, SearchFallbackOutcome, StreamFallbackOutcome};
+pub use fallback::{
+    EpisodesFallbackOutcome, FallbackPolicy, ProviderAttempt, SearchFallbackOutcome,
+    StreamFallbackOutcome,
+};
 pub use health::{ProviderHealthRecord, ProviderHealthState, ProviderHealthTracker};
 pub use identity::{
     AnimeIdentity, MatchConfidence, VerifiedAnimeMapping, VerifiedEpisodeMapping,

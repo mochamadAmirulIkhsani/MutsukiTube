@@ -524,6 +524,28 @@ async fn stream_fallback_backup_success() {
     manager.shutdown_all().await;
 }
 
+#[tokio::test]
+async fn episodes_fallback_backup_success() {
+    let registry = fallback_registry(vec![("primary", "network-error"), ("backup", "echo-title")]);
+    let manager = AnimeManager::new(registry);
+    let selected_anime = Anime {
+        provider_id: "primary".into(),
+        title: "Naruto".into(),
+        url: "https://primary/anime/1".into(),
+        thumbnail_url: None,
+        alt_titles: vec![],
+        year: Some(2002),
+    };
+    let outcome = manager
+        .episodes_with_fallback(&selected_anime)
+        .await
+        .unwrap();
+    assert_eq!(outcome.provider_id, "backup");
+    assert!(!outcome.episodes.is_empty());
+    assert_eq!(outcome.attempts.len(), 2);
+    manager.shutdown_all().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn stream_fallback_identity_mismatch() {
     let registry = fallback_registry(vec![("primary", "no-mirror"), ("backup", "ok")]);

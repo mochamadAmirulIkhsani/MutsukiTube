@@ -1,7 +1,8 @@
 use crate::cache::BoundedCache;
 use crate::errors::*;
 use crate::fallback::{
-    FallbackPolicy, ProviderAttempt, SearchFallbackOutcome, StreamFallbackOutcome,
+    EpisodesFallbackOutcome, FallbackPolicy, ProviderAttempt, SearchFallbackOutcome,
+    StreamFallbackOutcome,
 };
 use crate::health::ProviderHealthTracker;
 use crate::identity::{
@@ -467,6 +468,161 @@ impl AnimeManager {
             attempts,
             cancelled,
         })
+    }
+
+    pub async fn episodes_with_fallback(
+        &self,
+        selected_anime: &Anime,
+    ) -> Result<EpisodesFallbackOutcome, AnimeError> {
+        let mut attempts = Vec::new();
+        let mut providers = vec![selected_anime.provider_id.clone()];
+        for id in self.registry.lock().unwrap().ids_by_priority() {
+            if id != selected_anime.provider_id {
+                providers.push(id);
+            }
+        }
+
+        let mut last_error: Option<AnimeError> = None;
+        let mut attempt_count = 0usize;
+        for provider_id in providers {
+            if attempt_count >= self.policy.max_provider_attempts {
+                break;
+            }
+
+            let now = std::time::Instant::now();
+            if debug_logging_enabled() {
+                eprintln!(
+                    "[mutsukitube-anime] episodes_with_fallback provider={} eligible={}",
+                    provider_id,
+                    self.health.is_available(&provider_id, now)
+                );
+            }
+            if !self.health.is_available(&provider_id, now) {
+                attempts.push(ProviderAttempt {
+                    provider_id: provider_id.clone(),
+                    reason: crate::fallback::FallbackReason::CoolingDown,
+                    error: None,
+                });
+                continue;
+            }
+
+            attempt_count += 1;
+            let target_anime = if provider_id == selected_anime.provider_id {
+                selected_anime.clone()
+            } else {
+                let search_results = match self.search(&provider_id, &selected_anime.title).await {
+                    Ok(results) => results,
+                    Err(error) => {
+                        let action = self.policy.decision_for_error(&error);
+                        let reason = self.policy.reason_for_error(&error);
+                        self.health.record_failure(
+                            &provider_id,
+                            &error,
+                            now,
+                            self.policy.failure_threshold,
+                            self.policy.base_cooldown,
+                            self.policy.max_cooldown,
+                        );
+                        attempts.push(ProviderAttempt {
+                            provider_id: provider_id.clone(),
+                            reason,
+                            error: Some(error.clone()),
+                        });
+                        last_error = Some(error);
+                        if action == crate::fallback::FallbackAction::Stop {
+                            break;
+                        }
+                        continue;
+                    }
+                };
+
+                let (matched_anime, confidence) =
+                    find_matching_anime(selected_anime, &search_results);
+                if confidence != MatchConfidence::Exact && confidence != MatchConfidence::Alias {
+                    if debug_logging_enabled() {
+                        eprintln!(
+                            "[mutsukitube-anime] episodes_with_fallback provider={} identity_match={:?}",
+                            provider_id, confidence
+                        );
+                    }
+                    attempts.push(ProviderAttempt {
+                        provider_id: provider_id.clone(),
+                        reason: if confidence == MatchConfidence::Ambiguous {
+                            crate::fallback::FallbackReason::AmbiguousMatch
+                        } else {
+                            crate::fallback::FallbackReason::IdentityMismatch
+                        },
+                        error: None,
+                    });
+                    continue;
+                }
+                match matched_anime {
+                    Some(anime) => anime,
+                    None => {
+                        attempts.push(ProviderAttempt {
+                            provider_id: provider_id.clone(),
+                            reason: crate::fallback::FallbackReason::IdentityMismatch,
+                            error: None,
+                        });
+                        continue;
+                    }
+                }
+            };
+
+            match self.episodes(&provider_id, &target_anime.url).await {
+                Ok(episodes) if !episodes.is_empty() => {
+                    self.health.record_success(&provider_id);
+                    attempts.push(ProviderAttempt {
+                        provider_id: provider_id.clone(),
+                        reason: crate::fallback::FallbackReason::Success,
+                        error: None,
+                    });
+                    return Ok(EpisodesFallbackOutcome {
+                        anime: target_anime,
+                        episodes,
+                        provider_id,
+                        attempts,
+                    });
+                }
+                Ok(_) => {
+                    self.health.record_empty(&provider_id);
+                    attempts.push(ProviderAttempt {
+                        provider_id: provider_id.clone(),
+                        reason: crate::fallback::FallbackReason::EpisodeNotFound,
+                        error: None,
+                    });
+                }
+                Err(error) => {
+                    let action = self.policy.decision_for_error(&error);
+                    let reason = self.policy.reason_for_error(&error);
+                    self.health.record_failure(
+                        &provider_id,
+                        &error,
+                        now,
+                        self.policy.failure_threshold,
+                        self.policy.base_cooldown,
+                        self.policy.max_cooldown,
+                    );
+                    attempts.push(ProviderAttempt {
+                        provider_id: provider_id.clone(),
+                        reason,
+                        error: Some(error.clone()),
+                    });
+                    last_error = Some(error);
+                    if action == crate::fallback::FallbackAction::Stop {
+                        break;
+                    }
+                }
+            }
+        }
+
+        Err(last_error.unwrap_or_else(|| {
+            AnimeError::new(
+                CATEGORY_EPISODE_NOT_FOUND,
+                "all anime providers failed to load episodes",
+                true,
+            )
+        }))
     }
 
     pub async fn stream_with_fallback(
