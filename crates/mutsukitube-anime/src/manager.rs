@@ -353,9 +353,8 @@ impl AnimeManager {
         let mut attempts = Vec::new();
         let mut cancelled = false;
         let providers = self.registry.lock().unwrap().ids_by_priority();
-        let mut attempt_count = 0usize;
 
-        for provider_id in providers {
+        for (attempt_count, provider_id) in providers.into_iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
                 cancelled = true;
                 break;
@@ -363,7 +362,6 @@ impl AnimeManager {
             if attempt_count >= self.policy.max_provider_attempts {
                 break;
             }
-            attempt_count += 1;
 
             let now = std::time::Instant::now();
             if debug_logging_enabled() {
@@ -472,8 +470,7 @@ impl AnimeManager {
             }
         }
 
-        let mut attempt_count = 0usize;
-        for provider_id in providers {
+        for (attempt_count, provider_id) in providers.into_iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
                 return Err(AnimeError::new(
                     CATEGORY_CANCELLED,
@@ -484,7 +481,6 @@ impl AnimeManager {
             if attempt_count >= self.policy.max_provider_attempts {
                 break;
             }
-            attempt_count += 1;
 
             let now = std::time::Instant::now();
             if debug_logging_enabled() {

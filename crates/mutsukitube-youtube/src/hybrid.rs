@@ -60,7 +60,9 @@ impl YoutubeProvider {
                     Ok(videos)
                 }
                 Ok(_) | Err(_) => {
-                    eprintln!("[MutsukiTube] Native trending empty or failed, trying yt-dlp fallback");
+                    eprintln!(
+                        "[MutsukiTube] Native trending empty or failed, trying yt-dlp fallback"
+                    );
                     self.fallback.trending(category, country).await
                 }
             },

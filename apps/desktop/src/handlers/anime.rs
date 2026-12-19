@@ -580,7 +580,11 @@ fn register_select(ui: &AppWindow, context: &AppContext) {
                     );
                 }
 
-                let selected_number = if resume_number >= 0 { resume_number } else { -1 };
+                let selected_number = if resume_number >= 0 {
+                    resume_number
+                } else {
+                    -1
+                };
 
                 match episodes_result {
                     Ok(episodes) => {
@@ -658,8 +662,6 @@ fn register_select_episode(ui: &AppWindow, context: &AppContext) {
     let context = context.clone();
 
     ui.on_anime_select_episode(move |number| {
-        let number = number;
-
         let (anime, episode) = {
             let Ok(state) = context.state.lock() else {
                 return;
@@ -750,11 +752,9 @@ fn register_favorite(ui: &AppWindow, context: &AppContext) {
 
         let now_favorite = storage::toggle_anime_favorite(&entry).unwrap_or(false);
 
-        if now_favorite {
-            if let Ok(mut state) = context.state.lock() {
-                let key = storage::anime_key(&entry.provider_id, &entry.anime_url);
-                state.anime_cards.insert(key, anime);
-            }
+        if now_favorite && let Ok(mut state) = context.state.lock() {
+            let key = storage::anime_key(&entry.provider_id, &entry.anime_url);
+            state.anime_cards.insert(key, anime);
         }
 
         if let Some(ui) = weak.upgrade() {
@@ -814,9 +814,7 @@ fn register_play_windows(
                 let resume = state.anime_resume.get(key.as_str()).copied();
 
                 match resume {
-                    Some((resume_number, seconds))
-                        if selected < 0 || selected == resume_number =>
-                    {
+                    Some((resume_number, seconds)) if selected < 0 || selected == resume_number => {
                         (resume_number, seconds)
                     }
                     _ => (selected, 0),

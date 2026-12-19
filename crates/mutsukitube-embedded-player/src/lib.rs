@@ -12,41 +12,6 @@ pub enum EmbeddedPlaybackEvent {
     Error,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn load_without_headers_does_not_return_invalid_parameter() {
-        let player = EmbeddedMpvPlayer::new_headless().unwrap();
-        player.load("https://example.com/video.mp4").unwrap();
-    }
-
-    #[test]
-    fn load_with_headers_does_not_return_invalid_parameter() {
-        let player = EmbeddedMpvPlayer::new_headless().unwrap();
-        player
-            .load_with_headers(
-                "https://example.com/video.mp4",
-                &[("Referer".to_string(), "https://example.com/".to_string())],
-            )
-            .unwrap();
-    }
-
-    #[test]
-    fn test_ytdl_raw_options() {
-        let player = EmbeddedMpvPlayer::new_headless().unwrap();
-        let cmd_res = player.mpv.command(&[
-            "change-list",
-            "script-opts",
-            "append",
-            "ytdl_hook-ytdl_args=--extractor-args=youtube:player_client=android,ios,web",
-        ]);
-        println!("command change-list script-opts result: {:?}", cmd_res);
-        assert!(cmd_res.is_ok());
-    }
-}
-
 impl EmbeddedMpvPlayer {
     pub fn new_headless() -> Result<Self, String> {
         let mpv = Mpv::builder()
@@ -201,11 +166,7 @@ impl EmbeddedMpvPlayer {
     pub fn poll_events(&self) -> Vec<EmbeddedPlaybackEvent> {
         let mut events = Vec::new();
 
-        loop {
-            let Some(event) = self.mpv.poll_event() else {
-                break;
-            };
-
+        while let Some(event) = self.mpv.poll_event() {
             match event {
                 Event::FileLoaded => {
                     events.push(EmbeddedPlaybackEvent::FileLoaded);
@@ -234,5 +195,40 @@ impl EmbeddedMpvPlayer {
         }
 
         events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_without_headers_does_not_return_invalid_parameter() {
+        let player = EmbeddedMpvPlayer::new_headless().unwrap();
+        player.load("https://example.com/video.mp4").unwrap();
+    }
+
+    #[test]
+    fn load_with_headers_does_not_return_invalid_parameter() {
+        let player = EmbeddedMpvPlayer::new_headless().unwrap();
+        player
+            .load_with_headers(
+                "https://example.com/video.mp4",
+                &[("Referer".to_string(), "https://example.com/".to_string())],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn test_ytdl_raw_options() {
+        let player = EmbeddedMpvPlayer::new_headless().unwrap();
+        let cmd_res = player.mpv.command(&[
+            "change-list",
+            "script-opts",
+            "append",
+            "ytdl_hook-ytdl_args=--extractor-args=youtube:player_client=android,ios,web",
+        ]);
+        println!("command change-list script-opts result: {:?}", cmd_res);
+        assert!(cmd_res.is_ok());
     }
 }

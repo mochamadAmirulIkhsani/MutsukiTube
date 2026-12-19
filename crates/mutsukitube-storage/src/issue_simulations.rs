@@ -12,7 +12,8 @@ mod tests {
     /// instead of byte length (`len()`), allowing internationalized playlist names.
     #[test]
     fn verify_issue_08_multibyte_playlist_name_allowed() {
-        let multibyte_name = "私のお気に入りの日本のアニメーション音楽プレイリストコレクションです！";
+        let multibyte_name =
+            "私のお気に入りの日本のアニメーション音楽プレイリストコレクションです！";
 
         let char_count = multibyte_name.chars().count();
         let byte_count = multibyte_name.len();

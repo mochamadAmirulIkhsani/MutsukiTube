@@ -92,10 +92,10 @@ pub fn collect_videos(value: &Value, output: &mut Vec<Video>) {
                 .or_else(|| map.get("gridVideoRenderer"))
                 .or_else(|| map.get("compactVideoRenderer"))
             {
-                if let Some(video) = parse_video_renderer(renderer) {
-                    if !output.iter().any(|existing| existing.id == video.id) {
-                        output.push(video);
-                    }
+                if let Some(video) = parse_video_renderer(renderer)
+                    && !output.iter().any(|existing| existing.id == video.id)
+                {
+                    output.push(video);
                 }
 
                 return;
@@ -128,20 +128,18 @@ pub fn extract_continuation_token(value: &Value) -> Option<String> {
                         })
                 })
                 .and_then(Value::as_str)
+                && !token.is_empty()
             {
-                if !token.is_empty() {
-                    return Some(token.to_owned());
-                }
+                return Some(token.to_owned());
             }
 
             if let Some(token) = map
                 .get("nextContinuationData")
                 .and_then(|item| item.get("continuation"))
                 .and_then(Value::as_str)
+                && !token.is_empty()
             {
-                if !token.is_empty() {
-                    return Some(token.to_owned());
-                }
+                return Some(token.to_owned());
             }
 
             for child in map.values() {

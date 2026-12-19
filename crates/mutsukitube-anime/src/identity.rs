@@ -98,10 +98,10 @@ pub fn episodes_match(source: &Episode, target: &Episode) -> bool {
         None
     };
 
-    if let (Some(a), Some(b)) = (source_number, target_number) {
-        if a != b {
-            return false;
-        }
+    if let (Some(a), Some(b)) = (source_number, target_number)
+        && a != b
+    {
+        return false;
     }
 
     let source_title = normalize_title(&source.title);

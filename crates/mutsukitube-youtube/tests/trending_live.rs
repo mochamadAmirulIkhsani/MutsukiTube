@@ -1,4 +1,4 @@
-use mutsukitube_youtube::{YtDlpProvider, YoutubeProvider};
+use mutsukitube_youtube::{YoutubeProvider, YtDlpProvider};
 
 #[tokio::test]
 #[ignore = "requires live YouTube network access"]

@@ -16,18 +16,28 @@ use crate::{AppWindow, app_context::AppContext, state::AppState};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NavRoute {
     YouTubeHome,
-    YouTubeTrending { category: String },
+    YouTubeTrending {
+        category: String,
+    },
     YouTubeSubscriptions {
         channel_id: Option<String>,
         channel_title: Option<String>,
     },
-    YouTubeSearch { query: String },
+    YouTubeSearch {
+        query: String,
+    },
     YouTubeHistory,
     YouTubeFavorites,
-    YouTubePlaylist { name: String },
+    YouTubePlaylist {
+        name: String,
+    },
     AnimeHome,
-    AnimeDetails { key: String },
-    WatchPage { video_id: String },
+    AnimeDetails {
+        key: String,
+    },
+    WatchPage {
+        video_id: String,
+    },
     Settings,
 }
 
@@ -84,9 +94,10 @@ const NAV_STACK_LIMIT: usize = 50;
 fn same_route(a: &NavRoute, b: &NavRoute) -> bool {
     match (a, b) {
         (NavRoute::YouTubeHome, NavRoute::YouTubeHome) => true,
-        (NavRoute::YouTubeTrending { category: c1 }, NavRoute::YouTubeTrending { category: c2 }) => {
-            c1 == c2
-        }
+        (
+            NavRoute::YouTubeTrending { category: c1 },
+            NavRoute::YouTubeTrending { category: c2 },
+        ) => c1 == c2,
         (
             NavRoute::YouTubeSubscriptions { channel_id: c1, .. },
             NavRoute::YouTubeSubscriptions { channel_id: c2, .. },
@@ -103,6 +114,159 @@ fn same_route(a: &NavRoute, b: &NavRoute) -> bool {
         (NavRoute::Settings, NavRoute::Settings) => true,
         _ => false,
     }
+}
+
+/// Push a navigation entry. Consecutive duplicates (same route + context) are
+/// ignored so rapid re-opens do not grow the stack. The stack is capped.
+pub fn push_entry(state: &mut AppState, entry: NavEntry) {
+    if let Some(last) = state.nav_stack.last()
+        && same_route(&last.route, &entry.route)
+    {
+        return;
+    }
+    state.nav_stack.push(entry);
+    while state.nav_stack.len() > NAV_STACK_LIMIT {
+        if state.nav_stack.len() > 1 {
+            state.nav_stack.remove(1);
+        } else {
+            break;
+        }
+    }
+}
+
+/// Pop the current screen and return the destination (the new top of the
+/// stack). Returns `None` when only the root remains, meaning there is
+/// nowhere to go back to.
+pub fn pop_current(state: &mut AppState) -> Option<NavEntry> {
+    if state.nav_stack.len() <= 1 {
+        return None;
+    }
+    state.nav_stack.pop()
+}
+
+/// Restore UI context for a destination route without re-fetching cached data.
+pub fn restore_destination(ui: &AppWindow, route: &NavRoute) {
+    match route {
+        NavRoute::YouTubeTrending { category } => {
+            ui.set_trending_selected_category(category.clone().into());
+        }
+        NavRoute::YouTubeSubscriptions {
+            channel_id,
+            channel_title,
+        } => {
+            ui.set_subscriptions_selected_channel_id(channel_id.clone().unwrap_or_default().into());
+            ui.set_subscriptions_selected_channel_title(
+                channel_title.clone().unwrap_or_default().into(),
+            );
+        }
+        NavRoute::YouTubeSearch { query } => {
+            // Echo the preserved query into the search box. The results already
+            // live in `AppState.search_results` and are deliberately not
+            // re-fetched here.
+            ui.set_search_query(query.clone().into());
+        }
+        NavRoute::AnimeHome => {
+            ui.set_anime_view("home".into());
+            ui.set_anime_selected_episode_number(-1);
+        }
+        NavRoute::AnimeDetails { key } => {
+            ui.set_anime_view("details".into());
+            ui.set_anime_selected_key(key.clone().into());
+        }
+        NavRoute::Settings => {
+            if let Ok(count) = mutsukitube_storage::get_subscriptions_count() {
+                ui.set_subscriptions_count(count as i32);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn set_page(ui: &AppWindow, route: &NavRoute) {
+    ui.set_current_page(route.page().into());
+}
+
+/// Re-activate a destination route after navigating back to it. Loads durable
+/// data (history / library) when the screen has no cached content yet.
+fn activate_route(ui: &AppWindow, route: &NavRoute) {
+    match route {
+        NavRoute::YouTubeHome => {
+            ui.invoke_load_home();
+        }
+        NavRoute::YouTubeTrending { .. } => {
+            ui.invoke_load_trending();
+        }
+        NavRoute::YouTubeSubscriptions {
+            channel_id,
+            channel_title,
+        } => match (channel_id, channel_title) {
+            (Some(id), Some(title)) => {
+                ui.invoke_select_subscription_channel(id.clone().into(), title.clone().into());
+            }
+            _ => {
+                ui.invoke_load_subscriptions();
+            }
+        },
+        NavRoute::YouTubeHistory => {
+            ui.invoke_show_history();
+        }
+        NavRoute::YouTubeFavorites => {
+            ui.set_library_mode("favorites".into());
+            ui.set_selected_playlist("".into());
+            ui.invoke_refresh_library();
+        }
+        NavRoute::YouTubePlaylist { name } => {
+            ui.set_library_mode("playlist".into());
+            ui.set_selected_playlist(name.clone().into());
+            ui.invoke_refresh_library();
+        }
+        NavRoute::Settings => {
+            if let Ok(count) = mutsukitube_storage::get_subscriptions_count() {
+                ui.set_subscriptions_count(count as i32);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Navigate to a new screen: push an entry, show its page, restore context,
+/// and activate the destination.
+pub fn push_navigation(ui: &AppWindow, context: &AppContext, entry: NavEntry) {
+    let route = entry.route.clone();
+    {
+        let Ok(mut state) = context.state.lock() else {
+            return;
+        };
+        push_entry(&mut state, entry);
+        set_page(ui, &route);
+        restore_destination(ui, &route);
+    }
+    activate_route(ui, &route);
+}
+
+/// Go back exactly one screen: pop the current entry, show and restore the
+/// destination, and activate it. Returns `false` when there is no destination
+/// (root).
+pub fn navigate_back(ui: &AppWindow, context: &AppContext) -> bool {
+    let destination = {
+        let Ok(mut state) = context.state.lock() else {
+            return false;
+        };
+        match pop_current(&mut state) {
+            Some(_) => state.nav_stack.last().map(|entry| entry.route.clone()),
+            None => None,
+        }
+    };
+
+    let Some(route) = destination else {
+        return false;
+    };
+
+    set_page(ui, &route);
+    restore_destination(ui, &route);
+    activate_route(ui, &route);
+
+    true
 }
 
 #[cfg(test)]
@@ -203,9 +367,7 @@ mod tests {
         // The oldest entries are dropped from the bottom.
         assert_eq!(
             state.nav_stack.first().map(|e| e.route.clone()),
-            Some(NavRoute::YouTubeSearch {
-                query: "q0".into()
-            })
+            Some(NavRoute::YouTubeSearch { query: "q0".into() })
         );
     }
 
@@ -228,155 +390,4 @@ mod tests {
 
         assert_eq!(state.nav_stack.len(), 3);
     }
-}
-
-/// Push a navigation entry. Consecutive duplicates (same route + context) are
-/// ignored so rapid re-opens do not grow the stack. The stack is capped.
-pub fn push_entry(state: &mut AppState, entry: NavEntry) {
-    if let Some(last) = state.nav_stack.last() {
-        if same_route(&last.route, &entry.route) {
-            return;
-        }
-    }
-    state.nav_stack.push(entry);
-    while state.nav_stack.len() > NAV_STACK_LIMIT {
-        if state.nav_stack.len() > 1 {
-            state.nav_stack.remove(1);
-        } else {
-            break;
-        }
-    }
-}
-
-/// Pop the current screen and return the destination (the new top of the
-/// stack). Returns `None` when only the root remains, meaning there is
-/// nowhere to go back to.
-pub fn pop_current(state: &mut AppState) -> Option<NavEntry> {
-    if state.nav_stack.len() <= 1 {
-        return None;
-    }
-    state.nav_stack.pop()
-}
-
-/// Restore UI context for a destination route without re-fetching cached data.
-pub fn restore_destination(ui: &AppWindow, route: &NavRoute) {
-    match route {
-        NavRoute::YouTubeTrending { category } => {
-            let _ = ui.set_trending_selected_category(category.clone().into());
-        }
-        NavRoute::YouTubeSubscriptions { channel_id, channel_title } => {
-            let _ = ui.set_subscriptions_selected_channel_id(
-                channel_id.clone().unwrap_or_default().into(),
-            );
-            let _ = ui.set_subscriptions_selected_channel_title(
-                channel_title.clone().unwrap_or_default().into(),
-            );
-        }
-        NavRoute::YouTubeSearch { query } => {
-            // Echo the preserved query into the search box. The results already
-            // live in `AppState.search_results` and are deliberately not
-            // re-fetched here.
-            let _ = ui.set_search_query(query.clone().into());
-        }
-        NavRoute::AnimeHome => {
-            let _ = ui.set_anime_view("home".into());
-            let _ = ui.set_anime_selected_episode_number(-1);
-        }
-        NavRoute::AnimeDetails { key } => {
-            let _ = ui.set_anime_view("details".into());
-            let _ = ui.set_anime_selected_key(key.clone().into());
-        }
-        NavRoute::Settings => {
-            if let Ok(count) = mutsukitube_storage::get_subscriptions_count() {
-                let _ = ui.set_subscriptions_count(count as i32);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn set_page(ui: &AppWindow, route: &NavRoute) {
-    ui.set_current_page(route.page().into());
-}
-
-/// Re-activate a destination route after navigating back to it. Loads durable
-/// data (history / library) when the screen has no cached content yet.
-fn activate_route(ui: &AppWindow, route: &NavRoute) {
-    match route {
-        NavRoute::YouTubeHome => {
-            let _ = ui.invoke_load_home();
-        }
-        NavRoute::YouTubeTrending { .. } => {
-            let _ = ui.invoke_load_trending();
-        }
-        NavRoute::YouTubeSubscriptions { channel_id, channel_title } => {
-            match (channel_id, channel_title) {
-                (Some(id), Some(title)) => {
-                    let _ = ui.invoke_select_subscription_channel(id.clone().into(), title.clone().into());
-                }
-                _ => {
-                    let _ = ui.invoke_load_subscriptions();
-                }
-            }
-        }
-        NavRoute::YouTubeHistory => {
-            let _ = ui.invoke_show_history();
-        }
-        NavRoute::YouTubeFavorites => {
-            let _ = ui.set_library_mode("favorites".into());
-            let _ = ui.set_selected_playlist("".into());
-            let _ = ui.invoke_refresh_library();
-        }
-        NavRoute::YouTubePlaylist { name } => {
-            let _ = ui.set_library_mode("playlist".into());
-            let _ = ui.set_selected_playlist(name.clone().into());
-            let _ = ui.invoke_refresh_library();
-        }
-        NavRoute::Settings => {
-            if let Ok(count) = mutsukitube_storage::get_subscriptions_count() {
-                let _ = ui.set_subscriptions_count(count as i32);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Navigate to a new screen: push an entry, show its page, restore context,
-/// and activate the destination.
-pub fn push_navigation(ui: &AppWindow, context: &AppContext, entry: NavEntry) {
-    let route = entry.route.clone();
-    {
-        let Ok(mut state) = context.state.lock() else {
-            return;
-        };
-        push_entry(&mut state, entry);
-        set_page(ui, &route);
-        restore_destination(ui, &route);
-    }
-    activate_route(ui, &route);
-}
-
-/// Go back exactly one screen: pop the current entry, show and restore the
-/// destination, and activate it. Returns `false` when there is no destination
-/// (root).
-pub fn navigate_back(ui: &AppWindow, context: &AppContext) -> bool {
-    let destination = {
-        let Ok(mut state) = context.state.lock() else {
-            return false;
-        };
-        match pop_current(&mut state) {
-            Some(_) => state.nav_stack.last().map(|entry| entry.route.clone()),
-            None => None,
-        }
-    };
-
-    let Some(route) = destination else {
-        return false;
-    };
-
-    set_page(ui, &route);
-    restore_destination(ui, &route);
-    activate_route(ui, &route);
-
-    true
 }

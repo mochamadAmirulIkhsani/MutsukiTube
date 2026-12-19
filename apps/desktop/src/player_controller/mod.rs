@@ -201,11 +201,11 @@ impl EmbeddedPlayerController {
     }
 
     pub fn stop(&mut self) -> Result<(), String> {
-        if let Some(player) = self.player.as_ref() {
-            if let Err(error) = player.stop() {
-                self.playback_state = PlaybackState::Error;
-                return Err(error);
-            }
+        if let Some(player) = self.player.as_ref()
+            && let Err(error) = player.stop()
+        {
+            self.playback_state = PlaybackState::Error;
+            return Err(error);
         }
 
         self.playback_state = PlaybackState::Stopped;
@@ -275,10 +275,11 @@ impl EmbeddedPlayerController {
 
         self.was_on_watch_page = is_watch_page;
 
-        if !is_watch_page && !self.pip_enabled {
-            if let Err(error) = self.stop() {
-                eprintln!("[MutsukiTube] Navigation stop error: {error}");
-            }
+        if !is_watch_page
+            && !self.pip_enabled
+            && let Err(error) = self.stop()
+        {
+            eprintln!("[MutsukiTube] Navigation stop error: {error}");
         }
     }
 
@@ -366,16 +367,14 @@ impl EmbeddedPlayerController {
         if matches!(
             self.playback_state,
             PlaybackState::Playing | PlaybackState::Paused
-        ) {
-            if let Some(player) = self.player.as_ref() {
-                if let Ok(paused) = player.is_paused() {
-                    self.playback_state = if paused {
-                        PlaybackState::Paused
-                    } else {
-                        PlaybackState::Playing
-                    };
-                }
-            }
+        ) && let Some(player) = self.player.as_ref()
+            && let Ok(paused) = player.is_paused()
+        {
+            self.playback_state = if paused {
+                PlaybackState::Paused
+            } else {
+                PlaybackState::Playing
+            };
         }
     }
 

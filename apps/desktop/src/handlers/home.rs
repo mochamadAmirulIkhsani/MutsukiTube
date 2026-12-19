@@ -56,7 +56,7 @@ fn load_home(weak: slint::Weak<AppWindow>, context: AppContext) {
             .and_then(|r| r.ok())
             .unwrap_or_default();
 
-        let favorites = tokio::task::spawn_blocking(|| get_favorites())
+        let favorites = tokio::task::spawn_blocking(get_favorites)
             .await
             .ok()
             .and_then(|r| r.ok())
@@ -120,12 +120,20 @@ fn load_home(weak: slint::Weak<AppWindow>, context: AppContext) {
                 state.home_status = format!("{} videos", explore_items.len());
                 state.home_results = explore.clone();
                 for v in &history {
-                    if !state.history_results.iter().any(|existing| existing.id == v.id) {
+                    if !state
+                        .history_results
+                        .iter()
+                        .any(|existing| existing.id == v.id)
+                    {
                         state.history_results.push(v.clone());
                     }
                 }
                 for v in &favorites {
-                    if !state.library_results.iter().any(|existing| existing.id == v.id) {
+                    if !state
+                        .library_results
+                        .iter()
+                        .any(|existing| existing.id == v.id)
+                    {
                         state.library_results.push(v.clone());
                     }
                 }

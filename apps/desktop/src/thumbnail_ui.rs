@@ -118,11 +118,7 @@ pub enum AvatarTarget {
     Home,
 }
 
-fn update_channel_avatar_model(
-    model: ModelRc<crate::ChannelItem>,
-    channel_id: &str,
-    bytes: &[u8],
-) {
+fn update_channel_avatar_model(model: ModelRc<crate::ChannelItem>, channel_id: &str, bytes: &[u8]) {
     let Ok(image) = slint::Image::load_from_data(bytes, None) else {
         return;
     };

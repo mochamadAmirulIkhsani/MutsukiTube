@@ -293,7 +293,9 @@ UCsBjURrPoezykLs9EqgamOA,http://www.youtube.com/channel/UCsBjURrPoezykLs9EqgamOA
             duration: Some(120),
         };
 
-        state.subscriptions_channel_videos.push(channel_video.clone());
+        state
+            .subscriptions_channel_videos
+            .push(channel_video.clone());
 
         // Verify player find_video queries subscriptions_channel_videos
         let found = state

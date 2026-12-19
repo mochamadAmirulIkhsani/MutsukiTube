@@ -1,9 +1,7 @@
 use std::rc::Rc;
 
 use mutsukitube_core::{Video, VideoProvider};
-use mutsukitube_storage::{
-    SubscribedChannel, get_subscriptions, remove_subscription,
-};
+use mutsukitube_storage::{SubscribedChannel, get_subscriptions, remove_subscription};
 use mutsukitube_youtube::YoutubeProvider;
 
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
@@ -22,7 +20,10 @@ const CHANNEL_VIDEOS_LIMIT: usize = 36;
 fn replace_subscriptions_channels(ui: &AppWindow, items: Vec<ChannelItem>) {
     let model = ui.get_subscriptions_channels();
 
-    if let Some(model) = model.as_any().downcast_ref::<VecModel<crate::ChannelItem>>() {
+    if let Some(model) = model
+        .as_any()
+        .downcast_ref::<VecModel<crate::ChannelItem>>()
+    {
         model.set_vec(items);
     } else {
         ui.set_subscriptions_channels(ModelRc::from(Rc::new(VecModel::from(items))));
@@ -60,7 +61,12 @@ pub fn get_filtered_and_sorted(
             list.sort_by_key(|a| std::cmp::Reverse(a.title.to_lowercase()));
         }
         "with-avatar" => {
-            list.retain(|c| c.avatar_url.as_ref().map(|u| !u.is_empty()).unwrap_or(false));
+            list.retain(|c| {
+                c.avatar_url
+                    .as_ref()
+                    .map(|u| !u.is_empty())
+                    .unwrap_or(false)
+            });
             list.sort_by_key(|a| a.title.to_lowercase());
         }
         _ => {
@@ -147,7 +153,11 @@ pub fn refresh_subscriptions_view(
         ui.set_subscriptions_current_page(page as i32);
         ui.set_subscriptions_total_pages(total_pages as i32);
         ui.set_subscriptions_total_count(total_count as i32);
-        ui.set_subscriptions_page_start(if total_count == 0 { 0 } else { (start_index + 1) as i32 });
+        ui.set_subscriptions_page_start(if total_count == 0 {
+            0
+        } else {
+            (start_index + 1) as i32
+        });
         ui.set_subscriptions_page_end(end_index as i32);
         ui.set_subscriptions_sort(sort.into());
         ui.set_subscriptions_status_text(format!("{} total channels", all_channels.len()).into());
@@ -331,10 +341,7 @@ pub fn select_channel(
 
             match result {
                 Ok(videos) => {
-                    let page: Vec<Video> = videos
-                        .into_iter()
-                        .take(CHANNEL_VIDEOS_LIMIT)
-                        .collect();
+                    let page: Vec<Video> = videos.into_iter().take(CHANNEL_VIDEOS_LIMIT).collect();
 
                     let items: Vec<VideoItem> = page
                         .iter()

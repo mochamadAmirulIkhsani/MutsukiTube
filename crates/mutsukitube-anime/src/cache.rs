@@ -31,10 +31,10 @@ where
     }
 
     pub fn get(&mut self, key: &K, now: Instant) -> Option<V> {
-        if let Some(entry) = self.entries.get(key) {
-            if now < entry.expires_at {
-                return Some(entry.value.clone());
-            }
+        if let Some(entry) = self.entries.get(key)
+            && now < entry.expires_at
+        {
+            return Some(entry.value.clone());
         }
         self.entries.remove(key);
         self.order.retain(|k| k != key);

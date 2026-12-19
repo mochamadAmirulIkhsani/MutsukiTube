@@ -116,9 +116,7 @@ pub fn load_trending(
                         state.trending_results.clear();
                     }
 
-                    ui.set_trending_status_text(
-                        format!("Failed to load trending: {error}").into(),
-                    );
+                    ui.set_trending_status_text(format!("Failed to load trending: {error}").into());
                     replace_trending_videos(&ui, Vec::new());
                 }
             }

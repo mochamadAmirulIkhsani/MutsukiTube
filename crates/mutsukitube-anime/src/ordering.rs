@@ -63,10 +63,11 @@ pub fn parse_episode_number(title: &str) -> Option<f64> {
                 let ends_word = index + marker.len() >= bytes.len()
                     || !bytes[index + marker.len()].is_ascii_alphabetic();
 
-                if starts_word && ends_word {
-                    if let Some(number) = parse_number_after(&bytes[index + marker.len()..]) {
-                        return Some(number);
-                    }
+                if starts_word
+                    && ends_word
+                    && let Some(number) = parse_number_after(&bytes[index + marker.len()..])
+                {
+                    return Some(number);
                 }
             }
 
@@ -108,13 +109,12 @@ fn parse_number_after(rest: &[u8]) -> Option<f64> {
             fraction_end += 1;
         }
 
-        if fraction_end > index + 1 {
-            if let Ok(fraction) = std::str::from_utf8(&rest[index..fraction_end])
+        if fraction_end > index + 1
+            && let Ok(fraction) = std::str::from_utf8(&rest[index..fraction_end])
                 .ok()?
                 .parse::<f64>()
-            {
-                value += fraction;
-            }
+        {
+            value += fraction;
         }
     }
 

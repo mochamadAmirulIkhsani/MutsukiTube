@@ -10,21 +10,11 @@ pub enum ProviderHealthState {
     Disabled,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ProviderHealthRecord {
     pub failures: u32,
     pub cooldown_until: Option<Instant>,
     pub disabled: bool,
-}
-
-impl Default for ProviderHealthRecord {
-    fn default() -> Self {
-        Self {
-            failures: 0,
-            cooldown_until: None,
-            disabled: false,
-        }
-    }
 }
 
 #[derive(Debug, Default)]
@@ -43,10 +33,10 @@ impl ProviderHealthTracker {
         if record.disabled {
             return ProviderHealthState::Disabled;
         }
-        if let Some(until) = record.cooldown_until {
-            if now < until {
-                return ProviderHealthState::CoolingDown;
-            }
+        if let Some(until) = record.cooldown_until
+            && now < until
+        {
+            return ProviderHealthState::CoolingDown;
         }
         ProviderHealthState::Healthy
     }

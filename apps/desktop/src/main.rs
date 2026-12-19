@@ -103,8 +103,8 @@ fn get_slint_hwnd(ui: &AppWindow) -> Option<windows_sys::Win32::Foundation::HWND
 #[cfg(target_os = "windows")]
 fn set_window_icon_win32(hwnd: windows_sys::Win32::Foundation::HWND) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE,
-        LR_LOADFROMFILE, WM_SETICON,
+        ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE, LoadImageW,
+        SendMessageW, WM_SETICON,
     };
 
     let base_dirs = [
@@ -295,7 +295,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 }),
             );
 
-            let _ = ui.invoke_search(query.into());
+            ui.invoke_search(query.into());
         });
     }
 
@@ -384,7 +384,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 navigation::NavEntry::new(navigation::NavRoute::AnimeHome),
             );
 
-            let _ = ui.invoke_show_anime();
+            ui.invoke_show_anime();
         });
     }
 
@@ -405,7 +405,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 navigation::NavEntry::new(navigation::NavRoute::AnimeDetails { key: key.clone() }),
             );
 
-            let _ = ui.invoke_anime_select(key.into());
+            ui.invoke_anime_select(key.into());
         });
     }
 
@@ -484,12 +484,12 @@ fn main() -> Result<(), slint::PlatformError> {
                 }),
             );
 
-            let _ = ui.invoke_search(topic.into());
+            ui.invoke_search(topic.into());
         });
     }
 
     // Kick off the YouTube Home feed on startup.
-    let _ = ui.invoke_load_home();
+    ui.invoke_load_home();
 
     #[cfg(target_os = "windows")]
     {
@@ -667,7 +667,6 @@ fn main() -> Result<(), slint::PlatformError> {
                     } else {
                         seeking_ticks.set(0);
 
-
                         ui.set_playback_position(position as f32);
                     }
 
@@ -708,7 +707,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 } else {
                                     st.anime_last_progress_save = now;
 
-                                    st.anime_now_playing.clone().map(|playing| {
+                                    st.anime_now_playing.clone().inspect(|playing| {
                                         let key = mutsukitube_storage::anime_key(
                                             &playing.provider_id,
                                             &playing.anime_url,
@@ -718,8 +717,6 @@ fn main() -> Result<(), slint::PlatformError> {
                                             key,
                                             (playing.episode_number, position.max(0.0) as u64),
                                         );
-
-                                        playing
                                     })
                                 }
                             }
@@ -905,15 +902,14 @@ fn main() -> Result<(), slint::PlatformError> {
 
                             video_loading.set(false);
 
-                            if let Some(video_id) = session.pending_video_id.take() {
-                                if let Err(fallback_error) =
+                            if let Some(video_id) = session.pending_video_id.take()
+                                && let Err(fallback_error) =
                                     ExternalMpvPlayer::play_youtube(&video_id)
-                                {
-                                    eprintln!(
-                                        "[MutsukiTube] Fallback error: \
+                            {
+                                eprintln!(
+                                    "[MutsukiTube] Fallback error: \
                                          {fallback_error}"
-                                    );
-                                }
+                                );
                             }
 
                             return;

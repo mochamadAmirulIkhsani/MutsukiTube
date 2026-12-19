@@ -52,10 +52,10 @@ pub async fn download_thumbnail(url: &str) -> Option<Vec<u8>> {
 
     let cache_path = cache_path(url);
 
-    if let Some(path) = cache_path.as_ref() {
-        if let Some(data) = read_cache(path).await {
-            return Some(data);
-        }
+    if let Some(path) = cache_path.as_ref()
+        && let Some(data) = read_cache(path).await
+    {
+        return Some(data);
     }
 
     let response = reqwest::get(url).await.ok()?;

@@ -281,14 +281,14 @@ impl ProviderProcess {
                     false,
                 ));
             }
-            if let Some(last) = state.last_start {
-                if last.elapsed() < Duration::from_millis(250) {
-                    return Err(AnimeError::new(
-                        CATEGORY_PROCESS_EXITED,
-                        format!("provider {} is restarting too quickly", self.provider_id),
-                        true,
-                    ));
-                }
+            if let Some(last) = state.last_start
+                && last.elapsed() < Duration::from_millis(250)
+            {
+                return Err(AnimeError::new(
+                    CATEGORY_PROCESS_EXITED,
+                    format!("provider {} is restarting too quickly", self.provider_id),
+                    true,
+                ));
             }
         }
 

@@ -50,25 +50,13 @@ pub struct Artifact {
     pub url: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct PluginState {
     pub active_version: Option<String>,
     pub previous_version: Option<String>,
     pub installed_versions: Vec<String>,
     pub failed_versions: Vec<String>,
     pub last_check_unix: Option<u64>,
-}
-
-impl Default for PluginState {
-    fn default() -> Self {
-        Self {
-            active_version: None,
-            previous_version: None,
-            installed_versions: Vec::new(),
-            failed_versions: Vec::new(),
-            last_check_unix: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -381,13 +369,13 @@ pub async fn download_artifact(
     if !response.status().is_success() {
         return Err(UpdaterError::Network(format!("HTTP {}", response.status())));
     }
-    if let Some(length) = response.content_length() {
-        if length as usize > max_bytes {
-            return Err(UpdaterError::TooLarge {
-                limit: max_bytes,
-                actual: length as usize,
-            });
-        }
+    if let Some(length) = response.content_length()
+        && length as usize > max_bytes
+    {
+        return Err(UpdaterError::TooLarge {
+            limit: max_bytes,
+            actual: length as usize,
+        });
     }
     let bytes = response
         .bytes()

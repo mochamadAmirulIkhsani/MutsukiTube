@@ -131,11 +131,8 @@ pub fn update_channel_avatar(channel_id: &str, avatar_url: &str) -> rusqlite::Re
 /// Retrieve the total number of imported subscriptions.
 pub fn get_subscriptions_count() -> rusqlite::Result<usize> {
     let connection = open_connection()?;
-    let count: i64 = connection.query_row(
-        "SELECT COUNT(*) FROM subscriptions",
-        [],
-        |row| row.get(0),
-    )?;
+    let count: i64 =
+        connection.query_row("SELECT COUNT(*) FROM subscriptions", [], |row| row.get(0))?;
     Ok(count.max(0) as usize)
 }
 
@@ -277,7 +274,10 @@ UC1234567890123456789012,http://www.youtube.com/channel/UC1234567890123456789012
 
         let all = get_subscriptions().unwrap();
         let ch_a = all.iter().find(|c| c.id == "UC_A").unwrap();
-        assert_eq!(ch_a.avatar_url.as_deref(), Some("https://example.com/avatar_a.jpg"));
+        assert_eq!(
+            ch_a.avatar_url.as_deref(),
+            Some("https://example.com/avatar_a.jpg")
+        );
 
         let ch_b = all.iter().find(|c| c.id == "UC_B").unwrap();
         assert_eq!(ch_b.title, "Channel B (Updated Title)");
@@ -288,4 +288,3 @@ UC1234567890123456789012,http://www.youtube.com/channel/UC1234567890123456789012
         let _ = clear_subscriptions();
     }
 }
-
