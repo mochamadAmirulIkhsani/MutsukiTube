@@ -103,6 +103,7 @@ impl ProviderRegistry {
             ("moenime", "Moenime", 5),
             ("astronime", "Astronime", 6),
             ("anizone", "AniZone", 7),
+            ("animeheaven", "AnimeHeaven", 8),
         ];
 
         let mut providers = Vec::new();
@@ -210,7 +211,7 @@ fn candidate_file_names(provider_id: &str) -> Vec<String> {
 
 pub fn provider_language(provider_id: &str) -> &'static str {
     match provider_id.trim().to_ascii_lowercase().as_str() {
-        "anizone" => "multi",
+        "anizone" | "animeheaven" => "multi",
         _ => "id",
     }
 }
@@ -326,13 +327,15 @@ mod tests {
         let registry = ProviderRegistry::with_standard(None);
         let all = registry.ids_by_priority_for_language("all");
         assert!(all.contains(&"anizone".to_string()));
+        assert!(all.contains(&"animeheaven".to_string()));
         assert!(all.contains(&"ylnime".to_string()));
 
         let indo = registry.ids_by_priority_for_language("id");
         assert!(indo.contains(&"ylnime".to_string()));
         assert!(!indo.contains(&"anizone".to_string()));
+        assert!(!indo.contains(&"animeheaven".to_string()));
 
         let multi = registry.ids_by_priority_for_language("multi");
-        assert_eq!(multi, vec!["anizone"]);
+        assert_eq!(multi, vec!["anizone", "animeheaven"]);
     }
 }
