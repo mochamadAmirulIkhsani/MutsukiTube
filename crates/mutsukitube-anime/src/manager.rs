@@ -25,6 +25,7 @@ pub struct AnimeManager {
     policy: FallbackPolicy,
     health: ProviderHealthTracker,
     identity_cache: StdMutex<BoundedCache<String, VerifiedAnimeMapping>>,
+    language_filter: StdMutex<String>,
 }
 
 impl AnimeManager {
@@ -45,6 +46,7 @@ impl AnimeManager {
                 128,
                 std::time::Duration::from_secs(600),
             )),
+            language_filter: StdMutex::new("all".to_string()),
         }
     }
 
@@ -61,6 +63,7 @@ impl AnimeManager {
                 128,
                 std::time::Duration::from_secs(600),
             )),
+            language_filter: StdMutex::new("all".to_string()),
         }
     }
 
@@ -81,7 +84,26 @@ impl AnimeManager {
                 128,
                 std::time::Duration::from_secs(600),
             )),
+            language_filter: StdMutex::new("all".to_string()),
         }
+    }
+
+    pub fn set_language_filter(&self, filter: &str) {
+        let normalized = match filter.trim().to_ascii_lowercase().as_str() {
+            "id" | "indonesian" | "sub indo" => "id",
+            "en" | "english" | "multi" | "multi / eng" => "multi",
+            _ => "all",
+        };
+        if let Ok(mut guard) = self.language_filter.lock() {
+            *guard = normalized.to_string();
+        }
+    }
+
+    pub fn language_filter(&self) -> String {
+        self.language_filter
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_else(|_| "all".to_string())
     }
 
     pub fn registry(&self) -> ProviderRegistry {
@@ -365,7 +387,12 @@ impl AnimeManager {
 
         let mut attempts = Vec::new();
         let mut cancelled = false;
-        let providers = self.registry.lock().unwrap().ids_by_priority();
+        let filter = self.language_filter();
+        let providers = self
+            .registry
+            .lock()
+            .unwrap()
+            .ids_by_priority_for_language(&filter);
 
         let mut attempt_count = 0usize;
         for provider_id in providers {
@@ -476,7 +503,13 @@ impl AnimeManager {
     ) -> Result<EpisodesFallbackOutcome, AnimeError> {
         let mut attempts = Vec::new();
         let mut providers = vec![selected_anime.provider_id.clone()];
-        for id in self.registry.lock().unwrap().ids_by_priority() {
+        let filter = self.language_filter();
+        for id in self
+            .registry
+            .lock()
+            .unwrap()
+            .ids_by_priority_for_language(&filter)
+        {
             if id != selected_anime.provider_id {
                 providers.push(id);
             }
@@ -634,7 +667,13 @@ impl AnimeManager {
     ) -> Result<StreamFallbackOutcome, AnimeError> {
         let mut attempts = Vec::new();
         let mut providers = vec![selected_anime.provider_id.clone()];
-        for id in self.registry.lock().unwrap().ids_by_priority() {
+        let filter = self.language_filter();
+        for id in self
+            .registry
+            .lock()
+            .unwrap()
+            .ids_by_priority_for_language(&filter)
+        {
             if id != selected_anime.provider_id {
                 providers.push(id);
             }

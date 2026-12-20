@@ -80,6 +80,20 @@ impl ProviderRegistry {
             .collect()
     }
 
+    pub fn ids_by_priority_for_language(&self, filter: &str) -> Vec<String> {
+        let normalized = filter.trim().to_ascii_lowercase();
+        let wanted_lang = match normalized.as_str() {
+            "id" | "indonesian" | "sub indo" => Some("id"),
+            "en" | "english" | "multi" | "multi / eng" => Some("multi"),
+            _ => None,
+        };
+        self.enabled_providers()
+            .into_iter()
+            .filter(|p| wanted_lang.is_none_or(|lang| provider_language(&p.id) == lang))
+            .map(|p| p.id.clone())
+            .collect()
+    }
+
     pub fn with_standard(plugin_dir: Option<PathBuf>) -> Self {
         let ids = [
             ("otakudesu", "Otakudesu", 1),
@@ -88,6 +102,7 @@ impl ProviderRegistry {
             ("ylnime", "YLnime", 4),
             ("moenime", "Moenime", 5),
             ("astronime", "Astronime", 6),
+            ("anizone", "AniZone", 7),
         ];
 
         let mut providers = Vec::new();
@@ -191,6 +206,13 @@ fn candidate_file_names(provider_id: &str) -> Vec<String> {
         names.push(provider_id.to_string());
     }
     names
+}
+
+pub fn provider_language(provider_id: &str) -> &'static str {
+    match provider_id.trim().to_ascii_lowercase().as_str() {
+        "anizone" => "multi",
+        _ => "id",
+    }
 }
 
 #[cfg(test)]
@@ -297,5 +319,20 @@ mod tests {
             expected_protocol: 999,
         };
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn anizone_registered_and_language_filter_works() {
+        let registry = ProviderRegistry::with_standard(None);
+        let all = registry.ids_by_priority_for_language("all");
+        assert!(all.contains(&"anizone".to_string()));
+        assert!(all.contains(&"ylnime".to_string()));
+
+        let indo = registry.ids_by_priority_for_language("id");
+        assert!(indo.contains(&"ylnime".to_string()));
+        assert!(!indo.contains(&"anizone".to_string()));
+
+        let multi = registry.ids_by_priority_for_language("multi");
+        assert_eq!(multi, vec!["anizone"]);
     }
 }

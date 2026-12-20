@@ -79,6 +79,8 @@ pub struct AppState {
 
     pub anime_pending_stream: Option<(String, Vec<(String, String)>)>,
 
+    pub anime_pending_subtitles: Vec<mutsukitube_anime::SubtitleTrack>,
+
     pub anime_play_generation: u64,
 
     pub current_video: Option<Video>,

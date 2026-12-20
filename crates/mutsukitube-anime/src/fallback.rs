@@ -52,7 +52,7 @@ pub struct FallbackPolicy {
 impl Default for FallbackPolicy {
     fn default() -> Self {
         Self {
-            max_provider_attempts: 6,
+            max_provider_attempts: 7,
             failure_threshold: 3,
             base_cooldown: Duration::from_secs(30),
             max_cooldown: Duration::from_secs(300),

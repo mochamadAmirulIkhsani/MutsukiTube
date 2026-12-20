@@ -44,8 +44,10 @@ export component AnimePage inherits Rectangle {
 
     in property <[string]> qualities: ["Auto"];
     in-out property <string> selected-quality: "Auto";
+    in-out property <string> language-filter: "All";
 
     callback search(string);
+    callback change-language-filter(string);
     callback select-anime(string);
     callback select-episode(int);
     callback play();
@@ -126,6 +128,15 @@ export component AnimePage inherits Rectangle {
                 HorizontalLayout {
                     spacing: 8px;
                     cross-axis-alignment: center;
+
+                    ComboBox {
+                        model: ["All", "Sub Indo", "Multi / Eng"];
+                        current-value <=> root.language-filter;
+                        enabled: !root.loading;
+                        selected(value) => {
+                            root.change-language-filter(value);
+                        }
+                    }
 
                     search-box := LineEdit {
                         placeholder-text: "Search anime titles...";

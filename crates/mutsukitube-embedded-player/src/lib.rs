@@ -132,6 +132,29 @@ impl EmbeddedMpvPlayer {
             .map_err(|error| error.to_string())
     }
 
+    pub fn add_subtitle(
+        &self,
+        url: &str,
+        title: Option<&str>,
+        lang: Option<&str>,
+        select: bool,
+    ) -> Result<(), String> {
+        let trimmed = url.trim();
+        if trimmed.is_empty() {
+            return Err("Subtitle URL cannot be empty".into());
+        }
+        let flag = if select { "select" } else { "auto" };
+        self.mpv
+            .command(&[
+                "sub-add",
+                trimmed,
+                flag,
+                title.unwrap_or(""),
+                lang.unwrap_or(""),
+            ])
+            .map_err(|error| error.to_string())
+    }
+
     pub fn new_for_hwnd(hwnd: usize) -> Result<Self, String> {
         if hwnd == 0 {
             return Err("Invalid HWND".into());

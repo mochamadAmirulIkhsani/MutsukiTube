@@ -29,10 +29,37 @@ impl PlaybackState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubtitleOption {
+    pub url: String,
+    pub title: Option<String>,
+    pub language: Option<String>,
+    pub default: bool,
+}
+
+pub fn preferred_subtitle_index(subs: &[SubtitleOption]) -> Option<usize> {
+    if subs.is_empty() {
+        return None;
+    }
+    let matches_lang = |s: &SubtitleOption, targets: &[&str]| {
+        s.language.as_deref().is_some_and(|lang| {
+            let norm = lang.trim().to_ascii_lowercase();
+            targets.iter().any(|t| norm == *t || norm.starts_with(t))
+        })
+    };
+    subs.iter()
+        .position(|s| matches_lang(s, &["id", "ind"]))
+        .or_else(|| subs.iter().position(|s| s.default))
+        .or_else(|| subs.iter().position(|s| matches_lang(s, &["en", "eng"])))
+        .or(Some(0))
+}
+
 pub struct EmbeddedPlayerController {
     player: Option<EmbeddedMpvPlayer>,
     current_source: Option<String>,
     current_headers: Vec<(String, String)>,
+    current_subtitles: Vec<SubtitleOption>,
+    subtitles_attached: bool,
     was_on_watch_page: bool,
     playback_state: PlaybackState,
     recovery_attempts: u32,
@@ -64,6 +91,8 @@ impl EmbeddedPlayerController {
             player: None,
             current_source: None,
             current_headers: Vec::new(),
+            current_subtitles: Vec::new(),
+            subtitles_attached: false,
             was_on_watch_page: false,
             playback_state: PlaybackState::Idle,
             recovery_attempts: 0,
@@ -153,10 +182,20 @@ impl EmbeddedPlayerController {
     }
 
     pub fn load_video(&mut self, source: &str) -> Result<(), String> {
-        self.load_media(source, &[])
+        self.load_media_with_subtitles(source, &[], &[])
     }
 
+    #[allow(dead_code)]
     pub fn load_media(&mut self, source: &str, headers: &[(String, String)]) -> Result<(), String> {
+        self.load_media_with_subtitles(source, headers, &[])
+    }
+
+    pub fn load_media_with_subtitles(
+        &mut self,
+        source: &str,
+        headers: &[(String, String)],
+        subtitles: &[SubtitleOption],
+    ) -> Result<(), String> {
         if source.trim().is_empty() {
             self.playback_state = PlaybackState::Error;
 
@@ -177,6 +216,8 @@ impl EmbeddedPlayerController {
         self.playback_state = PlaybackState::Loading;
         self.current_source = None;
         self.current_headers.clear();
+        self.current_subtitles.clear();
+        self.subtitles_attached = false;
 
         // New media session: drop any events still queued for the outgoing file
         // (e.g. a late `FileLoaded`) and mark the timeline empty until the
@@ -200,6 +241,7 @@ impl EmbeddedPlayerController {
         self.expected_entry_id = entry_id;
         self.current_source = Some(source.to_string());
         self.current_headers = headers.to_vec();
+        self.current_subtitles = subtitles.to_vec();
 
         println!("[MutsukiTube] Loading source: {source}");
 
@@ -480,6 +522,29 @@ impl EmbeddedPlayerController {
             }
         }
 
+        if self.media_loaded
+            && !self.subtitles_attached
+            && !self.current_subtitles.is_empty()
+            && let Some(player) = self.player.as_ref()
+        {
+            self.subtitles_attached = true;
+            let preferred = preferred_subtitle_index(&self.current_subtitles);
+            for (idx, sub) in self.current_subtitles.iter().enumerate() {
+                let select = preferred == Some(idx);
+                if let Err(error) = player.add_subtitle(
+                    &sub.url,
+                    sub.title.as_deref(),
+                    sub.language.as_deref(),
+                    select,
+                ) {
+                    eprintln!(
+                        "[MutsukiTube] Subtitle attach failed ({}): {error}",
+                        sub.url
+                    );
+                }
+            }
+        }
+
         if matches!(
             self.playback_state,
             PlaybackState::Playing | PlaybackState::Paused
@@ -497,9 +562,10 @@ impl EmbeddedPlayerController {
     pub fn replay(&mut self) -> Result<(), String> {
         let source = self.current_source.clone().ok_or("No media loaded")?;
         let headers = self.current_headers.clone();
+        let subtitles = self.current_subtitles.clone();
 
         self.reloading_for_recovery = true;
-        let result = self.load_media(&source, &headers);
+        let result = self.load_media_with_subtitles(&source, &headers, &subtitles);
         self.reloading_for_recovery = false;
 
         result?;
@@ -523,6 +589,8 @@ impl EmbeddedPlayerController {
 
         self.current_source = None;
         self.current_headers.clear();
+        self.current_subtitles.clear();
+        self.subtitles_attached = false;
         self.was_on_watch_page = false;
         self.playback_state = PlaybackState::Idle;
         self.recovery_attempts = 0;
@@ -608,5 +676,33 @@ mod tests {
         assert_eq!(controller.current_source(), None);
         assert!(controller.current_headers().is_empty());
         assert_eq!(controller.playback_state(), PlaybackState::Idle);
+    }
+
+    #[test]
+    fn preferred_subtitle_index_priority() {
+        let sub = |lang: Option<&str>, default: bool| SubtitleOption {
+            url: "https://example.com/sub.ass".into(),
+            title: None,
+            language: lang.map(str::to_string),
+            default,
+        };
+
+        assert_eq!(preferred_subtitle_index(&[]), None);
+        assert_eq!(
+            preferred_subtitle_index(&[sub(Some("es"), false), sub(Some("en"), false)]),
+            Some(1)
+        );
+        assert_eq!(
+            preferred_subtitle_index(&[sub(Some("en"), false), sub(Some("ar"), true)]),
+            Some(1)
+        );
+        assert_eq!(
+            preferred_subtitle_index(&[sub(Some("en"), true), sub(Some("id"), false)]),
+            Some(1)
+        );
+        assert_eq!(
+            preferred_subtitle_index(&[sub(Some("ja"), false), sub(Some("fr"), false)]),
+            Some(0)
+        );
     }
 }

@@ -121,6 +121,7 @@ export component AppWindow inherits Window {
     in-out property <string> anime-detail-loading-text: "";
     in-out property <[EpisodeItem]> anime-episode-items;
     in-out property <int> anime-selected-episode-number: -1;
+    in-out property <string> anime-language-filter: "All";
     in-out property <string> anime-resume-label: "";
 
     in-out property <[VideoItem]> library-videos;
@@ -206,6 +207,7 @@ export component AppWindow inherits Window {
     callback refresh-history();
     callback show-anime();
     callback anime-search(string);
+    callback anime-change-language-filter(string);
     callback anime-select(string);
     callback anime-select-episode(int);
     callback anime-play();
@@ -567,6 +569,11 @@ export component AppWindow inherits Window {
                 result-cards: root.anime-result-cards;
                 results-heading: root.anime-results-heading;
                 selected-key: root.anime-selected-key;
+                language-filter <=> root.anime-language-filter;
+
+                change-language-filter(value) => {
+                    root.anime-change-language-filter(value);
+                }
 
                 detail-title: root.anime-detail-title;
                 detail-subtitle: root.anime-detail-subtitle;

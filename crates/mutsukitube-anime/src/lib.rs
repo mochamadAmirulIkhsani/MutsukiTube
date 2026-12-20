@@ -23,7 +23,7 @@ pub use identity::{
 };
 pub use ipc::{IpcErrorBody, IpcRequest, IpcResponse};
 pub use manager::AnimeManager;
-pub use models::{Anime, Episode, PROTOCOL_VERSION, PluginInfo, StreamInfo};
+pub use models::{Anime, Episode, PROTOCOL_VERSION, PluginInfo, StreamInfo, SubtitleTrack};
 pub use ordering::{order_episodes, parse_episode_number};
 pub use process::{ProcessStatus, ProcessTimeouts, ProviderProcess};
 pub use registry::{

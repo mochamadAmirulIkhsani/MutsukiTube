@@ -21,6 +21,7 @@ pub fn register(
     session: std::rc::Rc<std::cell::RefCell<crate::native_window::session::NativeVideoSession>>,
 ) {
     register_home(ui, context);
+    register_language_filter(ui, context);
     register_search(ui, context);
     register_select(ui, context);
     register_select_episode(ui, context);
@@ -32,6 +33,7 @@ pub fn register(
 #[cfg(not(target_os = "windows"))]
 pub fn register(ui: &AppWindow, context: &AppContext) {
     register_home(ui, context);
+    register_language_filter(ui, context);
     register_search(ui, context);
     register_select(ui, context);
     register_select_episode(ui, context);
@@ -344,6 +346,14 @@ fn refresh_home(weak: slint::Weak<AppWindow>, context: AppContext, _status: Opti
         AppWindow::get_anime_favorite_cards,
         favorite_posters,
     );
+}
+
+fn register_language_filter(ui: &AppWindow, context: &AppContext) {
+    let context = context.clone();
+
+    ui.on_anime_change_language_filter(move |value| {
+        context.anime_manager.set_language_filter(value.as_str());
+    });
 }
 
 // ---------------------------------------------------------------- search
@@ -906,7 +916,7 @@ fn register_play_windows(
     let context_for_ready = context.clone();
 
     ui.on_anime_play_ready(move |url, _headers| {
-        let (resolved_url, headers, resume) = context_for_ready
+        let (resolved_url, headers, subtitles, resume) = context_for_ready
             .state
             .lock()
             .ok()
@@ -915,12 +925,21 @@ fn register_play_windows(
                     .anime_pending_stream
                     .take()
                     .unwrap_or_else(|| (url.to_string(), Vec::new()));
-                (u, h, state.anime_pending_resume)
+                let subs = std::mem::take(&mut state.anime_pending_subtitles)
+                    .into_iter()
+                    .map(|s| crate::player_controller::SubtitleOption {
+                        url: s.url,
+                        title: s.label,
+                        language: s.language,
+                        default: s.default,
+                    })
+                    .collect::<Vec<_>>();
+                (u, h, subs, state.anime_pending_resume)
             })
-            .unwrap_or_else(|| (url.to_string(), Vec::new(), None));
+            .unwrap_or_else(|| (url.to_string(), Vec::new(), Vec::new(), None));
 
         let mut session_ref = session_for_ready.borrow_mut();
-        session_ref.request_anime_playback(resolved_url, headers);
+        session_ref.request_anime_playback_with_subtitles(resolved_url, headers, subtitles);
         session_ref.pending_anime_resume = resume.map(|seconds| seconds as f64);
 
         if let Some(ui) = weak_for_ready.upgrade() {
@@ -1108,6 +1127,7 @@ fn spawn_playback(
                         });
                         app_state.anime_pending_resume = resume_seconds;
                         app_state.anime_pending_stream = Some((stream.url.clone(), headers));
+                        app_state.anime_pending_subtitles = stream.subtitles;
                     }
 
                     ui.invoke_anime_play_ready(stream.url.into(), "".into());

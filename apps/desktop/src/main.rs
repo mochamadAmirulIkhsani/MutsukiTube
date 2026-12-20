@@ -823,6 +823,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     session.pending_video_id = None;
                     session.pending_anime_source = None;
                     session.pending_anime_headers.clear();
+                    session.pending_anime_subtitles.clear();
                     session.pending_anime_resume = None;
                     video_loading.set(false);
 
@@ -957,6 +958,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             init_failed.set(true);
                             session.pending_anime_source = None;
                             session.pending_anime_headers.clear();
+                            session.pending_anime_subtitles.clear();
                             session.pending_anime_resume = None;
 
                             ui.set_player_ready(false);
@@ -981,6 +983,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
                 if let Some(source) = session.pending_anime_source.take() {
                     let headers = std::mem::take(&mut session.pending_anime_headers);
+                    let subtitles = std::mem::take(&mut session.pending_anime_subtitles);
 
                     // Persist the outgoing episode (if any) before the new media
                     // replaces it, then promote the resolved episode to the
@@ -1006,7 +1009,10 @@ fn main() -> Result<(), slint::PlatformError> {
                     last_seek_pos.set(f32::NAN);
                     ui.set_player_paused(true);
 
-                    match session.controller.load_media(&source, &headers) {
+                    match session
+                        .controller
+                        .load_media_with_subtitles(&source, &headers, &subtitles)
+                    {
                         Ok(()) => {
                             if let Err(error) = session.controller.play() {
                                 eprintln!("[MutsukiTube] Play error: {error}");
