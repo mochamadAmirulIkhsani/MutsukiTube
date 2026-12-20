@@ -26,3 +26,6 @@ cookies.txt
 # Native libmpv binary
 /vendor/libmpv/windows-x64/*.dll
 /vendor/libmpv/windows-x64/*.lib
+
+# Local agent plugins
+.agents/plugins/
