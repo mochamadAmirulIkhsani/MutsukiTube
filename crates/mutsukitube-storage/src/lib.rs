@@ -21,11 +21,14 @@ pub use importer::{
     remove_subscription, update_channel_avatar,
 };
 
-pub use settings::{get_provider_mode, set_provider_mode, validate_provider_mode};
+pub use settings::{
+    DEFAULT_VOLUME, get_provider_mode, get_volume, set_provider_mode, set_volume,
+    validate_provider_mode,
+};
 
 pub use library::{
-    add_to_playlist, create_playlist, get_favorites, get_playlist_names, get_playlist_videos,
-    is_favorite, toggle_favorite,
+    add_to_playlist, create_playlist, delete_playlist, get_favorites, get_playlist_names,
+    get_playlist_videos, is_favorite, remove_from_playlist, toggle_favorite,
 };
 
 #[cfg(test)]

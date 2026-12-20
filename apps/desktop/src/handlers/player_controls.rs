@@ -6,7 +6,42 @@ use crate::{
     AppWindow, native_window::session::NativeVideoSession, player_controller::PlaybackState,
 };
 
-pub fn register(ui: &AppWindow, session: Rc<RefCell<NativeVideoSession>>) {
+pub(crate) fn compute_relative_seek(position: f64, duration: f64, delta: f64) -> Option<f64> {
+    if !duration.is_finite() || duration <= 0.0 || !delta.is_finite() {
+        return None;
+    }
+    let base = if position.is_finite() { position } else { 0.0 };
+    Some((base + delta).clamp(0.0, duration))
+}
+
+pub(crate) fn compute_percent_seek(duration: f64, fraction: f64) -> Option<f64> {
+    if !duration.is_finite() || duration <= 0.0 || !fraction.is_finite() {
+        return None;
+    }
+    Some((duration * fraction.clamp(0.0, 1.0)).clamp(0.0, duration))
+}
+
+pub(crate) fn compute_adjusted_volume(current: f64, delta: f64) -> f64 {
+    let base = if current.is_finite() {
+        current
+    } else {
+        mutsukitube_storage::DEFAULT_VOLUME
+    };
+    let step = if delta.is_finite() { delta } else { 0.0 };
+    (base + step).clamp(0.0, 100.0)
+}
+
+fn persist_volume(handle: &tokio::runtime::Handle, volume: f64) {
+    handle.spawn_blocking(move || {
+        let _ = mutsukitube_storage::set_volume(volume);
+    });
+}
+
+pub fn register(
+    ui: &AppWindow,
+    session: Rc<RefCell<NativeVideoSession>>,
+    handle: tokio::runtime::Handle,
+) {
     {
         let session = session.clone();
         let weak = ui.as_weak();
@@ -143,6 +178,7 @@ pub fn register(ui: &AppWindow, session: Rc<RefCell<NativeVideoSession>>) {
     {
         let session = session.clone();
         let weak = ui.as_weak();
+        let handle = handle.clone();
 
         ui.on_change_volume(move |value| {
             let volume = (value as f64).clamp(0.0, 100.0);
@@ -151,6 +187,8 @@ pub fn register(ui: &AppWindow, session: Rc<RefCell<NativeVideoSession>>) {
                 eprintln!("[MutsukiTube] Volume error: {error}");
                 return;
             }
+
+            persist_volume(&handle, volume);
 
             if let Some(ui) = weak.upgrade() {
                 ui.set_playback_volume(volume as f32);
@@ -162,10 +200,90 @@ pub fn register(ui: &AppWindow, session: Rc<RefCell<NativeVideoSession>>) {
     }
 
     {
-        let previous_volume = Rc::new(Cell::new(70.0_f64));
+        let session = session.clone();
+        let weak = ui.as_weak();
+        let handle = handle.clone();
+
+        ui.on_adjust_volume(move |delta| {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            let current = ui.get_playback_volume() as f64;
+            let volume = compute_adjusted_volume(current, delta as f64);
+
+            if let Err(error) = session.borrow().controller.set_volume(volume) {
+                eprintln!("[MutsukiTube] Adjust volume error: {error}");
+                return;
+            }
+
+            persist_volume(&handle, volume);
+            ui.set_playback_volume(volume as f32);
+            ui.set_player_muted(volume <= 0.0);
+        });
+    }
+
+    {
+        let session = session.clone();
+        let weak = ui.as_weak();
+
+        ui.on_seek_relative(move |delta| {
+            let timeline = session.borrow().controller.timeline();
+            if !timeline.has_duration {
+                return;
+            }
+            let Some(target) =
+                compute_relative_seek(timeline.position, timeline.duration, delta as f64)
+            else {
+                return;
+            };
+            if let Err(error) = session.borrow().controller.seek(target) {
+                eprintln!("[MutsukiTube] Relative seek error: {error}");
+                return;
+            }
+            if let Some(ui) = weak.upgrade() {
+                ui.set_timeline_seek_active(false);
+                ui.set_playback_position(target as f32);
+            }
+        });
+    }
+
+    {
+        let session = session.clone();
+        let weak = ui.as_weak();
+
+        ui.on_seek_percent(move |fraction| {
+            let timeline = session.borrow().controller.timeline();
+            if !timeline.has_duration {
+                return;
+            }
+            let Some(target) = compute_percent_seek(timeline.duration, fraction as f64) else {
+                return;
+            };
+            if let Err(error) = session.borrow().controller.seek(target) {
+                eprintln!("[MutsukiTube] Percent seek error: {error}");
+                return;
+            }
+            if let Some(ui) = weak.upgrade() {
+                ui.set_timeline_seek_active(false);
+                ui.set_playback_position(target as f32);
+            }
+        });
+    }
+
+    {
+        let initial_prev = {
+            let v = ui.get_playback_volume() as f64;
+            if v > 0.0 {
+                v
+            } else {
+                mutsukitube_storage::DEFAULT_VOLUME
+            }
+        };
+        let previous_volume = Rc::new(Cell::new(initial_prev));
 
         let session = session.clone();
         let weak = ui.as_weak();
+        let handle = handle.clone();
 
         ui.on_toggle_mute(move || {
             let Some(ui) = weak.upgrade() else {
@@ -190,6 +308,7 @@ pub fn register(ui: &AppWindow, session: Rc<RefCell<NativeVideoSession>>) {
 
             match result {
                 Ok(()) => {
+                    persist_volume(&handle, target_volume);
                     ui.set_playback_volume(target_volume as f32);
 
                     ui.set_player_muted(target_volume <= 0.0);

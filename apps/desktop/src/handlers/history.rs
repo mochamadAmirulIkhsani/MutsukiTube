@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use mutsukitube_storage::get_history;
+use mutsukitube_storage::{clear_history, get_history};
 
 use slint::{ComponentHandle, ModelRc, VecModel};
 
@@ -100,6 +100,52 @@ pub fn register(ui: &AppWindow, context: &AppContext) {
 
         ui.on_refresh_history(move || {
             load_history(weak.clone(), context.clone());
+        });
+    }
+
+    {
+        let weak = ui.as_weak();
+        let context = context.clone();
+
+        ui.on_clear_history(move || {
+            let generation = {
+                let Ok(mut state) = context.state.lock() else {
+                    return;
+                };
+                state.history_generation = state.history_generation.wrapping_add(1);
+                state.history_generation
+            };
+
+            let weak = weak.clone();
+            let context = context.clone();
+
+            context.handle.spawn_blocking(move || {
+                let result = clear_history();
+
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    let is_current = context
+                        .state
+                        .lock()
+                        .map(|state| state.history_generation == generation)
+                        .unwrap_or(false);
+                    if !is_current {
+                        return;
+                    }
+
+                    match result {
+                        Ok(()) => {
+                            if let Ok(mut state) = context.state.lock() {
+                                state.history_results.clear();
+                            }
+                            ui.set_history_videos(ModelRc::from(Rc::new(VecModel::default())));
+                            ui.set_history_status("Watch history cleared".into());
+                        }
+                        Err(error) => {
+                            ui.set_history_status(format!("Clear history failed: {error}").into());
+                        }
+                    }
+                });
+            });
         });
     }
 }

@@ -219,6 +219,8 @@ export component AppWindow inherits Window {
     callback refresh-library();
     callback select-playlist(string);
     callback create-playlist(string);
+    callback delete-playlist(string);
+    callback clear-history();
 
     callback toggle-favorite();
     callback add-to-playlist(string);
@@ -226,7 +228,10 @@ export component AppWindow inherits Window {
     callback toggle-playback();
     callback stop-playback();
     callback seek-playback(float);
+    callback seek-relative(float);
+    callback seek-percent(float);
     callback change-volume(float);
+    callback adjust-volume(float);
 
     callback replay-video();
     callback toggle-fullscreen();
@@ -279,6 +284,22 @@ export component AppWindow inherits Window {
     /// True while the user is interacting with the seek slider. Read by Rust so
     /// live timeline updates do not yank the thumb mid-drag.
     in-out property <bool> timeline-seek-active: false;
+
+    global-shortcuts := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        capture-key-pressed(event) => {
+            if (event.modifiers.alt && event.text == Key.LeftArrow) {
+                root.nav-back();
+                return accept;
+            }
+            if (event.modifiers.control && (event.text == "k" || event.text == "K")) {
+                root.nav-search-page();
+                return accept;
+            }
+            reject
+        }
 
     HorizontalLayout {
         spacing: 0px;
@@ -610,13 +631,52 @@ export component AppWindow inherits Window {
                     if (root.current-page != "watch") {
                         return reject;
                     }
-                    if (event.repeat
-                        || event.modifiers.control
+                    if (event.modifiers.control
                         || event.modifiers.alt
                         || event.modifiers.meta) {
                         return reject;
                     }
-                    if (event.text == " ") {
+                    // Stepping shortcuts allow key repeat.
+                    if (event.text == Key.LeftArrow) {
+                        if (root.player-ready) {
+                            root.seek-relative(-5);
+                        }
+                        return accept;
+                    }
+                    if (event.text == Key.RightArrow) {
+                        if (root.player-ready) {
+                            root.seek-relative(5);
+                        }
+                        return accept;
+                    }
+                    if (event.text == "j" || event.text == "J") {
+                        if (root.player-ready) {
+                            root.seek-relative(-10);
+                        }
+                        return accept;
+                    }
+                    if (event.text == "l" || event.text == "L") {
+                        if (root.player-ready) {
+                            root.seek-relative(10);
+                        }
+                        return accept;
+                    }
+                    if (event.text == Key.UpArrow) {
+                        if (root.player-ready) {
+                            root.adjust-volume(5);
+                        }
+                        return accept;
+                    }
+                    if (event.text == Key.DownArrow) {
+                        if (root.player-ready) {
+                            root.adjust-volume(-5);
+                        }
+                        return accept;
+                    }
+                    if (event.repeat) {
+                        return reject;
+                    }
+                    if (event.text == " " || event.text == "k" || event.text == "K") {
                         if (root.player-ready) {
                             root.toggle-playback();
                         }
@@ -640,6 +700,23 @@ export component AppWindow inherits Window {
                         }
                         return accept;
                     }
+                    if (event.text == "r" || event.text == "R") {
+                        if (root.player-ready
+                            && (root.playback-state == "finished" || root.playback-state == "stopped")) {
+                            root.replay-video();
+                        }
+                        return accept;
+                    }
+                    if (event.text == "0") { if (root.player-ready) { root.seek-percent(0.0); } return accept; }
+                    if (event.text == "1") { if (root.player-ready) { root.seek-percent(0.1); } return accept; }
+                    if (event.text == "2") { if (root.player-ready) { root.seek-percent(0.2); } return accept; }
+                    if (event.text == "3") { if (root.player-ready) { root.seek-percent(0.3); } return accept; }
+                    if (event.text == "4") { if (root.player-ready) { root.seek-percent(0.4); } return accept; }
+                    if (event.text == "5") { if (root.player-ready) { root.seek-percent(0.5); } return accept; }
+                    if (event.text == "6") { if (root.player-ready) { root.seek-percent(0.6); } return accept; }
+                    if (event.text == "7") { if (root.player-ready) { root.seek-percent(0.7); } return accept; }
+                    if (event.text == "8") { if (root.player-ready) { root.seek-percent(0.8); } return accept; }
+                    if (event.text == "9") { if (root.player-ready) { root.seek-percent(0.9); } return accept; }
                     reject
                 }
 
@@ -691,6 +768,10 @@ export component AppWindow inherits Window {
                         root.change-volume(value);
                     }
 
+                    toggle-mute => {
+                        root.toggle-mute();
+                    }
+
                     replay => {
                         root.replay-video();
                     }
@@ -730,6 +811,10 @@ export component AppWindow inherits Window {
 
                 refresh => {
                     root.refresh-history();
+                }
+
+                clear-history => {
+                    root.clear-history();
                 }
             }
 
@@ -803,6 +888,10 @@ export component AppWindow inherits Window {
                     root.create-playlist(name);
                 }
 
+                delete-playlist(name) => {
+                    root.delete-playlist(name);
+                }
+
                 refresh => {
                     root.refresh-library();
                 }
@@ -833,5 +922,6 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
     }
 }

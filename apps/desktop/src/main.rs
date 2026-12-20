@@ -214,6 +214,11 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.set_provider_mode(saved_provider.into());
     ui.set_current_page("youtube-home".into());
 
+    let saved_volume =
+        mutsukitube_storage::get_volume().unwrap_or(mutsukitube_storage::DEFAULT_VOLUME);
+    ui.set_playback_volume(saved_volume as f32);
+    ui.set_player_muted(saved_volume <= 0.0);
+
     let video_model = Rc::new(VecModel::<VideoItem>::default());
 
     ui.set_videos(ModelRc::from(video_model));
@@ -246,7 +251,7 @@ fn main() -> Result<(), slint::PlatformError> {
     handlers::player::register(&ui, &context);
 
     #[cfg(target_os = "windows")]
-    handlers::player_controls::register(&ui, native_session.clone());
+    handlers::player_controls::register(&ui, native_session.clone(), tokio_handle.clone());
 
     handlers::history::register(&ui, &context);
     handlers::settings::register(&ui, &context);
@@ -544,7 +549,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
         let last_geometry = Cell::new(None::<VideoGeometry>);
         let surface_visible = Cell::new(false);
-        let was_minimized = Cell::new(false);
+        let minimize_state = RefCell::new(MinimizeRestoreState::default());
         let video_loading = Cell::new(false);
         let init_failed = Cell::new(false);
         let last_playback_state = RefCell::new(String::new());
@@ -565,20 +570,29 @@ fn main() -> Result<(), slint::PlatformError> {
                 let pip_active = ui.get_pip_active();
 
                 let is_minimized = ui.window().is_minimized();
-
-                if was_minimized.get() != is_minimized {
-                    was_minimized.set(is_minimized);
-
-                    if is_minimized {
-                        println!("[MutsukiTube] Window minimized");
-                    } else {
-                        println!("[MutsukiTube] Window restored");
-
-                        last_geometry.set(None);
-                    }
-                }
+                let min_transition = minimize_state.borrow_mut().update(is_minimized);
 
                 let mut session = session_for_timer.borrow_mut();
+
+                match min_transition {
+                    MinimizeTransition::JustMinimized => {
+                        println!("[MutsukiTube] Window minimized");
+                        if surface_visible.get() {
+                            if let Some(surface) = session.surface.as_ref() {
+                                surface.hide();
+                            }
+                            surface_visible.set(false);
+                            println!("[MutsukiTube] Video surface hidden");
+                        }
+                        last_geometry.set(None);
+                    }
+                    MinimizeTransition::JustRestored => {
+                        println!("[MutsukiTube] Window restored");
+                        last_geometry.set(None);
+                        surface_visible.set(false);
+                    }
+                    _ => {}
+                }
 
                 session.controller.poll_events();
 
@@ -623,15 +637,19 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                 }
 
-                if video_loading.get() {
-                    ui.set_playback_state("loading".into());
-                } else {
-                    ui.set_playback_state(playback_state.clone().into());
+                if !is_minimized {
+                    if video_loading.get() {
+                        ui.set_playback_state("loading".into());
+                    } else {
+                        ui.set_playback_state(playback_state.clone().into());
+                    }
                 }
 
                 let ready = session.controller.is_initialized();
 
-                ui.set_player_ready(ready);
+                if !is_minimized {
+                    ui.set_player_ready(ready);
+                }
 
                 if ready {
                     // Only the currently loaded media's own timeline reaches the
@@ -648,54 +666,56 @@ fn main() -> Result<(), slint::PlatformError> {
 
                     let duration = timeline.duration;
 
-                    let paused = session.controller.is_paused().unwrap_or(true);
+                    if !is_minimized {
+                        let paused = session.controller.is_paused().unwrap_or(true);
 
-                    ui.set_player_paused(paused);
+                        ui.set_player_paused(paused);
 
-                    if timeline.has_duration {
-                        ui.set_playback_duration(duration as f32);
-                    } else {
-                        // Unknown duration for the current media: clear any stale
-                        // maximum so the slider is disabled and no old episode's
-                        // range lingers.
-                        ui.set_playback_duration(0.0);
-                    }
-
-                    // Never yank the thumb while the user is actively dragging the slider.
-                    if transition_pending {
-                        ui.set_timeline_seek_active(false);
-                        seeking_ticks.set(0);
-                        last_seek_pos.set(f32::NAN);
-                        ui.set_playback_position(0.0);
-                    } else if ui.get_timeline_seek_active() {
-                        let cur_pos = ui.get_playback_position();
-                        let mut last = last_seek_pos.get();
-                        let mut ticks = seeking_ticks.get();
-                        let action = step_seek_watchdog(
-                            cur_pos,
-                            &mut last,
-                            &mut ticks,
-                            timeline.has_duration,
-                            position,
-                        );
-                        last_seek_pos.set(last);
-                        seeking_ticks.set(ticks);
-                        match action {
-                            SeekWatchdogAction::Hold => {}
-                            SeekWatchdogAction::Commit(target) => {
-                                ui.set_timeline_seek_active(false);
-                                ui.invoke_seek_playback(target);
-                            }
-                            SeekWatchdogAction::SnapBack(pos) => {
-                                ui.set_timeline_seek_active(false);
-                                ui.set_playback_position(pos);
-                            }
+                        if timeline.has_duration {
+                            ui.set_playback_duration(duration as f32);
+                        } else {
+                            // Unknown duration for the current media: clear any stale
+                            // maximum so the slider is disabled and no old episode's
+                            // range lingers.
+                            ui.set_playback_duration(0.0);
                         }
-                    } else {
-                        seeking_ticks.set(0);
-                        last_seek_pos.set(f32::NAN);
 
-                        ui.set_playback_position(position as f32);
+                        // Never yank the thumb while the user is actively dragging the slider.
+                        if transition_pending {
+                            ui.set_timeline_seek_active(false);
+                            seeking_ticks.set(0);
+                            last_seek_pos.set(f32::NAN);
+                            ui.set_playback_position(0.0);
+                        } else if ui.get_timeline_seek_active() {
+                            let cur_pos = ui.get_playback_position();
+                            let mut last = last_seek_pos.get();
+                            let mut ticks = seeking_ticks.get();
+                            let action = step_seek_watchdog(
+                                cur_pos,
+                                &mut last,
+                                &mut ticks,
+                                timeline.has_duration,
+                                position,
+                            );
+                            last_seek_pos.set(last);
+                            seeking_ticks.set(ticks);
+                            match action {
+                                SeekWatchdogAction::Hold => {}
+                                SeekWatchdogAction::Commit(target) => {
+                                    ui.set_timeline_seek_active(false);
+                                    ui.invoke_seek_playback(target);
+                                }
+                                SeekWatchdogAction::SnapBack(pos) => {
+                                    ui.set_timeline_seek_active(false);
+                                    ui.set_playback_position(pos);
+                                }
+                            }
+                        } else {
+                            seeking_ticks.set(0);
+                            last_seek_pos.set(f32::NAN);
+
+                            ui.set_playback_position(position as f32);
+                        }
                     }
 
                     if (is_watch || pip_active)
@@ -1152,5 +1172,34 @@ pub(crate) fn step_seek_watchdog(
     } else {
         *seeking_ticks = ticks;
         SeekWatchdogAction::Hold
+    }
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MinimizeTransition {
+    UnchangedVisible,
+    JustMinimized,
+    StillMinimized,
+    JustRestored,
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+#[derive(Debug, Default)]
+pub(crate) struct MinimizeRestoreState {
+    was_minimized: bool,
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+impl MinimizeRestoreState {
+    pub(crate) fn update(&mut self, is_minimized: bool) -> MinimizeTransition {
+        let transition = match (self.was_minimized, is_minimized) {
+            (false, false) => MinimizeTransition::UnchangedVisible,
+            (false, true) => MinimizeTransition::JustMinimized,
+            (true, true) => MinimizeTransition::StillMinimized,
+            (true, false) => MinimizeTransition::JustRestored,
+        };
+        self.was_minimized = is_minimized;
+        transition
     }
 }

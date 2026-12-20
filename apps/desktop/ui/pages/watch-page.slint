@@ -56,11 +56,26 @@ export component WatchPage inherits Rectangle {
 
     callback seek-playback(float);
     callback change-volume(float);
+    callback toggle-mute();
 
     callback replay();
     callback toggle-fullscreen();
 
     callback open-in-browser(string);
+
+    pure function pad2(n: int) -> string {
+        return n < 10 ? "0" + n : "" + n;
+    }
+
+    pure function format-hms(total: int) -> string {
+        return Math.floor(total / 3600) > 0
+            ? Math.floor(total / 3600) + ":" + root.pad2(Math.floor(Math.mod(total, 3600) / 60)) + ":" + root.pad2(Math.mod(total, 60))
+            : Math.floor(total / 60) + ":" + root.pad2(Math.mod(total, 60));
+    }
+
+    pure function format-time(sec: float) -> string {
+        return root.format-hms(Math.max(0, Math.floor(sec)));
+    }
 
     background: #0f0f0f;
 
@@ -198,8 +213,7 @@ export component WatchPage inherits Rectangle {
                 spacing: 8px;
 
                 Text {
-                    text: root.playback-position.to-fixed(0)
-                        + "s";
+                    text: root.format-time(root.playback-position);
 
                     color: #aaaaaa;
                     font-size: 13px;
@@ -211,8 +225,7 @@ export component WatchPage inherits Rectangle {
                 }
 
                 Text {
-                    text: root.playback-duration.to-fixed(0)
-                        + "s";
+                    text: root.format-time(root.playback-duration);
 
                     color: #aaaaaa;
                     font-size: 13px;
@@ -281,16 +294,16 @@ export component WatchPage inherits Rectangle {
                 background: transparent;
             }
 
-            Text {
-                text: root.player-muted
+            SecondaryButton {
+                label: root.player-muted
                     ? "Muted"
-                    : "Volume";
+                    : "Mute";
+                enabled: root.player-ready;
+                min-button-width: 68px;
 
-                color: root.player-muted
-                    ? #ff7777
-                    : white;
-
-                vertical-alignment: center;
+                clicked => {
+                    root.toggle-mute();
+                }
             }
 
             Slider {

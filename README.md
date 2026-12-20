@@ -76,8 +76,8 @@ The goal is to build a capable YouTube desktop application without depending on 
 | In-app Picture-in-Picture (PiP) | ✅ Implemented |
 | Trending & Subscriptions (Takeout CSV) | ✅ Implemented |
 | Anime catalog & plugin updater | ✅ Implemented |
-| Minimize / restore optimization | 🚧 In progress |
-| Keyboard shortcuts | 📋 Planned |
+| Minimize / restore optimization | ✅ Implemented |
+| Keyboard shortcuts | ✅ Implemented |
 | Modern UI redesign (Cupertino) | ✅ Implemented |
 | Cross-platform embedded playback | 📋 Planned |
 
@@ -242,23 +242,23 @@ Other platforms are not yet supported by the same embedded playback implementati
 - [x] Replay support
 - [x] Fullscreen playback
 - [x] Responsive video resizing
-- [ ] Complete minimize and restore optimization
-- [ ] Resolve playback progress slider issues
-- [ ] Implement keyboard shortcuts
+- [x] Complete minimize and restore optimization
+- [x] Resolve playback progress slider issues
+- [x] Implement keyboard shortcuts
 
 ### Interface Improvements
 
-- [ ] Modernize the Slint interface
-- [ ] Improve playback control layout
-- [ ] Add video loading indicators
-- [ ] Improve fullscreen interaction
-- [ ] Introduce reusable UI components
+- [x] Modernize the Slint interface
+- [x] Improve playback control layout
+- [x] Add video loading indicators
+- [x] Improve fullscreen interaction
+- [x] Introduce reusable UI components
 
 ### Future Development
 
-- [ ] Improve error handling and recovery
-- [ ] Optimize thumbnail loading and caching
-- [ ] Improve search and library experience
+- [x] Improve error handling and recovery
+- [x] Optimize thumbnail loading and caching
+- [x] Improve search and library experience
 - [ ] Explore cross-platform playback support
 - [ ] Provide distributable desktop builds
 

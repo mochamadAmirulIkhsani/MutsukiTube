@@ -20,6 +20,7 @@ export component HistoryPage inherits Rectangle {
     callback back();
     callback open-video(string);
     callback refresh();
+    callback clear-history();
 
     background: Theme.bg;
 
@@ -62,6 +63,14 @@ export component HistoryPage inherits Rectangle {
                 enabled: !root.loading;
                 clicked => {
                     root.refresh();
+                }
+            }
+
+            Button {
+                text: "Clear History";
+                enabled: root.videos.length > 0 && !root.loading;
+                clicked => {
+                    root.clear-history();
                 }
             }
         }

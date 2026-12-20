@@ -3,8 +3,8 @@ use std::rc::Rc;
 use mutsukitube_core::Video;
 
 use mutsukitube_storage::{
-    add_to_playlist, create_playlist, get_favorites, get_playlist_names, get_playlist_videos,
-    toggle_favorite,
+    add_to_playlist, create_playlist, delete_playlist, get_favorites, get_playlist_names,
+    get_playlist_videos, toggle_favorite,
 };
 
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -328,9 +328,49 @@ fn register_add_to_playlist(ui: &AppWindow, context: &AppContext) {
     });
 }
 
+fn register_delete_playlist(ui: &AppWindow, context: &AppContext) {
+    let weak = ui.as_weak();
+    let context = context.clone();
+
+    ui.on_delete_playlist(move |name| {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+
+        if let Some(ui) = weak.upgrade() {
+            ui.set_library_status("Deleting playlist...".into());
+        }
+
+        let weak = weak.clone();
+        let context_for_refresh = context.clone();
+
+        context.handle.spawn_blocking(move || {
+            let result = delete_playlist(&name);
+
+            let _ = weak.upgrade_in_event_loop(move |ui| match result {
+                Ok(_) => {
+                    ui.set_library_mode("favorites".into());
+                    ui.set_selected_playlist("".into());
+                    refresh_library(
+                        ui.as_weak(),
+                        context_for_refresh,
+                        "favorites".to_string(),
+                        String::new(),
+                    );
+                }
+                Err(error) => {
+                    ui.set_library_status(format!("Failed to delete playlist: {error}").into());
+                }
+            });
+        });
+    });
+}
+
 pub fn register(ui: &AppWindow, context: &AppContext) {
     register_navigation(ui, context);
     register_create_playlist(ui, context);
+    register_delete_playlist(ui, context);
     register_toggle_favorite(ui, context);
     register_add_to_playlist(ui, context);
 }

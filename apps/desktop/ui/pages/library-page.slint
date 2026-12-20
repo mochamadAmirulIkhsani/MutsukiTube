@@ -28,6 +28,7 @@ export component LibraryPage inherits Rectangle {
     callback show-favorites();
     callback select-playlist(string);
     callback create-playlist(string);
+    callback delete-playlist(string);
     callback open-video(string);
     callback refresh();
 
@@ -104,6 +105,15 @@ export component LibraryPage inherits Rectangle {
 
                 selected(name) => {
                     root.select-playlist(name);
+                }
+            }
+
+            if root.library-mode == "playlist" && root.selected-playlist != "": Button {
+                text: "Delete";
+                enabled: !root.loading;
+
+                clicked => {
+                    root.delete-playlist(root.selected-playlist);
                 }
             }
 

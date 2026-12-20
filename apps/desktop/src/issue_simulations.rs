@@ -687,4 +687,39 @@ UCsBjURrPoezykLs9EqgamOA,http://www.youtube.com/channel/UCsBjURrPoezykLs9EqgamOA
         controller.set_recovery_state_for_test(1, PlaybackState::Error);
         assert!(!controller.is_recovering());
     }
+
+    #[test]
+    fn verify_keyboard_seek_and_volume_helpers() {
+        use crate::handlers::player_controls::{
+            compute_adjusted_volume, compute_percent_seek, compute_relative_seek,
+        };
+
+        assert_eq!(compute_relative_seek(10.0, 100.0, -5.0), Some(5.0));
+        assert_eq!(compute_relative_seek(2.0, 100.0, -10.0), Some(0.0));
+        assert_eq!(compute_relative_seek(95.0, 100.0, 10.0), Some(100.0));
+        assert_eq!(compute_relative_seek(10.0, 0.0, 5.0), None);
+        assert_eq!(compute_relative_seek(f64::NAN, 100.0, 5.0), Some(5.0));
+
+        assert_eq!(compute_percent_seek(200.0, 0.0), Some(0.0));
+        assert_eq!(compute_percent_seek(200.0, 0.5), Some(100.0));
+        assert_eq!(compute_percent_seek(200.0, 1.5), Some(200.0));
+        assert_eq!(compute_percent_seek(0.0, 0.5), None);
+
+        assert_eq!(compute_adjusted_volume(70.0, 5.0), 75.0);
+        assert_eq!(compute_adjusted_volume(98.0, 5.0), 100.0);
+        assert_eq!(compute_adjusted_volume(2.0, -5.0), 0.0);
+        assert_eq!(compute_adjusted_volume(f64::NAN, 5.0), 75.0);
+    }
+
+    #[test]
+    fn verify_minimize_restore_state_transitions() {
+        use crate::{MinimizeRestoreState, MinimizeTransition};
+
+        let mut state = MinimizeRestoreState::default();
+        assert_eq!(state.update(false), MinimizeTransition::UnchangedVisible);
+        assert_eq!(state.update(true), MinimizeTransition::JustMinimized);
+        assert_eq!(state.update(true), MinimizeTransition::StillMinimized);
+        assert_eq!(state.update(false), MinimizeTransition::JustRestored);
+        assert_eq!(state.update(false), MinimizeTransition::UnchangedVisible);
+    }
 }

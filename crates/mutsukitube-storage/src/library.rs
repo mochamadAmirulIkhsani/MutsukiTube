@@ -1,6 +1,6 @@
 use mutsukitube_core::Video;
 
-use rusqlite::{OptionalExtension, Result, params};
+use rusqlite::{Connection, OptionalExtension, Result, params};
 
 use crate::database::open_connection;
 
@@ -170,4 +170,92 @@ pub fn get_playlist_videos(name: &str) -> Result<Vec<Video>> {
     })?;
 
     rows.collect()
+}
+
+pub fn delete_playlist_with_conn(conn: &mut Connection, name: &str) -> Result<bool> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok(false);
+    }
+
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute(
+        "DELETE FROM playlist_items WHERE playlist_name = ?1",
+        params![name],
+    )?;
+    let deleted = tx.execute("DELETE FROM playlists WHERE name = ?1", params![name])?;
+    tx.commit()?;
+
+    Ok(deleted > 0)
+}
+
+pub fn remove_from_playlist_with_conn(
+    conn: &Connection,
+    name: &str,
+    video_id: &str,
+) -> Result<bool> {
+    let name = name.trim();
+    let deleted = conn.execute(
+        "DELETE FROM playlist_items WHERE playlist_name = ?1 AND video_id = ?2",
+        params![name, video_id],
+    )?;
+
+    Ok(deleted > 0)
+}
+
+pub fn delete_playlist(name: &str) -> Result<bool> {
+    let mut conn = open_connection()?;
+    delete_playlist_with_conn(&mut conn, name)
+}
+
+pub fn remove_from_playlist(name: &str, video_id: &str) -> Result<bool> {
+    let conn = open_connection()?;
+    remove_from_playlist_with_conn(&conn, name, video_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playlist_remove_item_and_delete_cascade() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::database::init_schema(&conn).unwrap();
+
+        conn.execute(
+            "INSERT INTO playlists (name) VALUES (?1)",
+            params!["Watch Later"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO playlist_items (playlist_name, video_id, title, channel, thumbnail, duration) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params!["Watch Later", "vid1", "Video 1", "Chan", "", 120i64],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO playlist_items (playlist_name, video_id, title, channel, thumbnail, duration) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params!["Watch Later", "vid2", "Video 2", "Chan", "", 90i64],
+        )
+        .unwrap();
+
+        assert!(remove_from_playlist_with_conn(&conn, "Watch Later", "vid1").unwrap());
+        assert!(!remove_from_playlist_with_conn(&conn, "Watch Later", "vid1").unwrap());
+
+        let remaining: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM playlist_items WHERE playlist_name = ?1",
+                params!["Watch Later"],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 1);
+
+        assert!(delete_playlist_with_conn(&mut conn, " Watch Later ").unwrap());
+        assert!(!delete_playlist_with_conn(&mut conn, "Watch Later").unwrap());
+
+        let items_after: i64 = conn
+            .query_row("SELECT COUNT(*) FROM playlist_items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(items_after, 0);
+    }
 }
